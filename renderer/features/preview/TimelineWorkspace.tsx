@@ -95,6 +95,8 @@ import {
   clipChooseLabel,
   clipHasAssetPickerTarget,
   findTrackClip,
+  reactionAddLabel,
+  reactionAddTargets,
   type TimelineTrackClip
 } from "./timeline-tracks";
 import { TimelineTracks } from "./TimelineTracks";
@@ -1156,6 +1158,10 @@ function ClipFadePanel({
     pickerTarget && trackClip && clipHasAssetPickerTarget(trackClip)
   );
   const removable = trackClip ? clipCanRemove(trackClip) : false;
+  const addTargets = reactionAddTargets({
+    trackId: clip?.trackId ?? trackClip?.trackId ?? "",
+    commentIndex: clip?.commentIndex
+  });
 
   if (!clip) {
     return (
@@ -1175,6 +1181,20 @@ function ClipFadePanel({
           >
             {clipChooseLabel(trackClip.target)}
           </Button>
+        ) : null}
+        {addTargets.length > 0 ? (
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {addTargets.map((target) => (
+              <Button
+                key={target.kind}
+                size="sm"
+                disabled={disabled || locked}
+                onClick={() => onChoose(target)}
+              >
+                {reactionAddLabel(target)}
+              </Button>
+            ))}
+          </div>
         ) : null}
       </div>
     );
@@ -1219,7 +1239,7 @@ function ClipFadePanel({
       className="rounded-lg border border-line bg-panel p-2.5"
     >
       <p className="text-[12px] font-medium text-ink">{clip.label}</p>
-      {canChoose || removable ? (
+      {canChoose || removable || addTargets.length > 0 ? (
         <div className="mt-2 flex flex-wrap gap-1.5">
           {canChoose && pickerTarget ? (
             <Button
@@ -1230,6 +1250,16 @@ function ClipFadePanel({
               {clipChooseLabel(pickerTarget)}
             </Button>
           ) : null}
+          {addTargets.map((target) => (
+            <Button
+              key={target.kind}
+              size="sm"
+              disabled={disabled || locked}
+              onClick={() => onChoose(target)}
+            >
+              {reactionAddLabel(target)}
+            </Button>
+          ))}
           {removable && trackClip ? (
             <Button
               variant="danger"

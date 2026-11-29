@@ -19,7 +19,6 @@ import type { TimelineClip, TimelineProject } from "../timeline/project.js";
 import {
   clampImageEffectStyle,
   DEFAULT_IMAGE_EFFECT,
-  imageEffectGlobalProgressExpr,
   imageEffectLocalProgressExpr,
   imageEffectScaleFfmpeg,
   imageEffectUsesFade,
@@ -75,6 +74,8 @@ interface SizedLayer {
   x: number;
   y: number;
   preScaled?: boolean;
+  anchorX?: number;
+  anchorY?: number;
 }
 
 export interface VisualFilterLayer {
@@ -358,6 +359,8 @@ async function styleCaptureStill(
   height: number;
   x: number;
   y: number;
+  anchorX: number;
+  anchorY: number;
 }> {
   const resized = await preScaleStill(
     source,
@@ -373,7 +376,9 @@ async function styleCaptureStill(
     width: applied.width,
     height: applied.height,
     x: x - applied.originX,
-    y: y - applied.originY
+    y: y - applied.originY,
+    anchorX: applied.originX + width / 2,
+    anchorY: applied.originY + height / 2
   };
 }
 
@@ -530,7 +535,7 @@ export function visualFilters(
     );
     if (scale) {
       parts.push(
-        `scale=w='max(2\\,2*floor(iw*(${scale})/2))':h='max(2\\,2*floor(ih*(${scale})/2))':eval=frame`
+        `scale=w='if(gte(${progress}\\,1)\\,iw\\,max(2\\,2*floor(iw*(${scale})/2)))':h='if(gte(${progress}\\,1)\\,ih\\,max(2\\,2*floor(ih*(${scale})/2)))':eval=frame`
       );
     }
   }
@@ -563,9 +568,19 @@ function interpolateOverlay(
   )})/${seconds(duration)}))'`;
 }
 
-function overlayScaleCompensation(
+export function overlayKeepAnchorExpr(
   rest: number,
   size: number,
+  axis: "w" | "h",
+  anchor = size / 2
+): string {
+  return `'${rest}+${anchor}*(1-${axis}/${size})'`;
+}
+
+function overlayScaleAnchor(
+  rest: number,
+  size: number,
+  axis: "w" | "h",
   layer: SizedLayer
 ): string | undefined {
   const entrance = layer.item.entrance;
@@ -575,18 +590,11 @@ function overlayScaleCompensation(
   ) {
     return undefined;
   }
-  const progress = imageEffectGlobalProgressExpr(
-    layer.item.start,
-    layer.item.animationDuration ?? 0.35
-  );
-  const scale = imageEffectScaleFfmpeg(
-    entrance as ImageEffectStyle["entrance"],
-    progress
-  );
-  if (!scale) {
-    return undefined;
-  }
-  return `'${rest}+${size}*(1-(${scale}))/2'`;
+  const anchor =
+    axis === "w"
+      ? (layer.anchorX ?? size / 2)
+      : (layer.anchorY ?? size / 2);
+  return overlayKeepAnchorExpr(rest, size, axis, anchor);
 }
 
 function overlayXExpression(
@@ -615,7 +623,7 @@ function overlayXExpression(
       animation
     );
   }
-  return overlayScaleCompensation(restX, layer.width, layer) ?? String(restX);
+  return overlayScaleAnchor(restX, layer.width, "w", layer) ?? String(restX);
 }
 
 function overlayYExpression(
@@ -645,7 +653,7 @@ function overlayYExpression(
       animation
     );
   }
-  const scaled = overlayScaleCompensation(restY, layer.height, layer);
+  const scaled = overlayScaleAnchor(restY, layer.height, "h", layer);
   if (scaled) {
     return scaled;
   }
@@ -732,6 +740,8 @@ async function buildGraph(
     y: number;
     preScaled: boolean;
     attachAudio: boolean;
+    anchorX?: number;
+    anchorY?: number;
   };
 
   const visualJobs: Array<Promise<PreparedVisual>> = [];
@@ -862,7 +872,9 @@ async function buildGraph(
             x: styled.x,
             y: styled.y,
             preScaled: true,
-            attachAudio: false
+            attachAudio: false,
+            anchorX: styled.anchorX,
+            anchorY: styled.anchorY
           };
         }
         const file = isPhoto
@@ -910,7 +922,9 @@ async function buildGraph(
       height: prepared.height,
       x: prepared.x,
       y: prepared.y,
-      preScaled: prepared.preScaled
+      preScaled: prepared.preScaled,
+      anchorX: prepared.anchorX,
+      anchorY: prepared.anchorY
     });
   }
 

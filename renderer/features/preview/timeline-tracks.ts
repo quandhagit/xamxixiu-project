@@ -11,12 +11,10 @@ import type {
 import { withAnimationLabel } from "../../../src/timeline/clip-motion";
 import type {
   TimelineClip,
-  TimelineProject,
-  TimelineProjectTrackId
+  TimelineProject
 } from "../../../src/timeline/project";
 import {
-  TOPIC_POST_COMMENT_INDEX,
-  isTopicVoiceClip
+  TOPIC_POST_COMMENT_INDEX
 } from "../../../src/timeline/topic-constants";
 
 export const PLACEHOLDER_DURATION = 1;
@@ -25,8 +23,6 @@ export const TIMELINE_SELECTION_KEEP_SELECTOR =
   "[data-clip-id], [data-keep-selection], [data-scene-band], [role='dialog']";
 
 export const TRACK_IDS = [
-  "background",
-  "title-card",
   "images",
   "meme",
   "sfx",
@@ -34,6 +30,8 @@ export const TRACK_IDS = [
   "watermark",
   "voice",
   "beep",
+  "title-card",
+  "background",
   "music"
 ] as const;
 
@@ -353,25 +351,60 @@ function overlayTrackId(
   return isVideoAsset(overlay.file) ? "video" : "meme";
 }
 
-function lastOverlayEnd(
-  overlays: TimelineOverlay[],
-  trackId: TrackId,
-  sceneStart: number,
-  fallback: number,
-  afterStart?: number
-): number {
-  let end = fallback;
-  for (const overlay of overlays) {
-    if (overlayTrackId(overlay) !== trackId) {
-      continue;
-    }
-    const start = sceneStart + overlay.start;
-    if (afterStart !== undefined && start + 0.001 < afterStart) {
-      continue;
-    }
-    end = Math.max(end, start + overlay.duration);
+const REACTION_OVERLAY_TRACKS = new Set<string>(["meme", "video", "sfx"]);
+
+export function isReactionOverlay(clip: { trackId: string }): boolean {
+  return REACTION_OVERLAY_TRACKS.has(clip.trackId);
+}
+
+export function canMoveClipOnTimeline(clip: {
+  trackId: string;
+  editable?: boolean;
+  locked?: boolean;
+  placeholder?: boolean;
+}): boolean {
+  if (!clip.editable || clip.locked || clip.placeholder) {
+    return false;
   }
-  return end;
+  return !isReactionOverlay(clip);
+}
+
+function reactionTargetsForIndex(
+  commentIndex: number
+): Array<Extract<TimelineAssetTarget, { commentIndex: number }>> {
+  return [
+    { kind: "meme", commentIndex },
+    { kind: "video", commentIndex },
+    { kind: "sfx", commentIndex }
+  ];
+}
+
+export function reactionAddTargets(clip: {
+  trackId: string;
+  commentIndex?: number | null;
+}): Array<Extract<TimelineAssetTarget, { commentIndex: number }>> {
+  if (clip.trackId === "title-card") {
+    return reactionTargetsForIndex(TOPIC_POST_COMMENT_INDEX);
+  }
+  if (clip.trackId !== "images") {
+    return [];
+  }
+  if (typeof clip.commentIndex === "number" && clip.commentIndex >= 0) {
+    return reactionTargetsForIndex(clip.commentIndex);
+  }
+  return reactionTargetsForIndex(TOPIC_POST_COMMENT_INDEX);
+}
+
+export function reactionAddLabel(
+  target: Extract<TimelineAssetTarget, { commentIndex: number }>
+): string {
+  if (target.kind === "sfx") {
+    return "Thêm SFX";
+  }
+  if (target.kind === "video") {
+    return "Thêm video";
+  }
+  return "Thêm meme";
 }
 
 export function targetFromProjectClip(
@@ -556,124 +589,12 @@ function addPlaceholderClip(clip: {
   };
 }
 
-function lastCommentTrackEnd(
-  project: TimelineProject,
-  trackId: TimelineProjectTrackId,
-  commentIndex: number,
-  fallbackStart: number
-): number {
-  let end = fallbackStart;
-  for (const clip of project.clips) {
-    if (clip.trackId !== trackId || clip.commentIndex !== commentIndex) {
-      continue;
-    }
-    end = Math.max(end, clip.start + clip.duration);
-  }
-  return end;
-}
-
-function overlayPlaceholders(options: {
-  commentIndex: number;
-  memeStart: number;
-  videoStart: number;
-  sfxStart: number;
-  idPrefix?: string;
-}): TimelineTrackClip[] {
-  const suffix = options.idPrefix ?? String(options.commentIndex);
-  return [
-    addPlaceholderClip({
-      id: `meme-add-${suffix}`,
-      trackId: "meme",
-      start: options.memeStart,
-      duration: PLACEHOLDER_DURATION,
-      target: { kind: "meme", commentIndex: options.commentIndex }
-    }),
-    addPlaceholderClip({
-      id: `video-add-${suffix}`,
-      trackId: "video",
-      start: options.videoStart,
-      duration: PLACEHOLDER_DURATION,
-      target: { kind: "video", commentIndex: options.commentIndex }
-    }),
-    addPlaceholderClip({
-      id: `sfx-add-${suffix}`,
-      trackId: "sfx",
-      start: options.sfxStart,
-      duration: PLACEHOLDER_DURATION,
-      target: { kind: "sfx", commentIndex: options.commentIndex }
-    })
-  ];
-}
-
 export function getProjectTracks(
   project: TimelineProject
 ): TimelineTrack[] {
   const clips: TimelineTrackClip[] = project.clips
     .filter((clip) => clip.trackId !== "watermark")
     .map(toProjectTrackClip);
-
-  for (const voice of project.clips) {
-    if (voice.trackId !== "voice" || typeof voice.commentIndex !== "number") {
-      continue;
-    }
-    const commentIndex = voice.commentIndex;
-    const afterVoice = voice.start + voice.duration;
-    clips.push(
-      ...overlayPlaceholders({
-        commentIndex,
-        memeStart: lastCommentTrackEnd(project, "meme", commentIndex, afterVoice),
-        videoStart: lastCommentTrackEnd(project, "video", commentIndex, afterVoice),
-        sfxStart: lastCommentTrackEnd(project, "sfx", commentIndex, afterVoice)
-      })
-    );
-  }
-
-  const topicVoice = project.clips.find(isTopicVoiceClip);
-  if (topicVoice) {
-    const afterVoice = topicVoice.start + topicVoice.duration;
-    clips.push(
-      ...overlayPlaceholders({
-        commentIndex: TOPIC_POST_COMMENT_INDEX,
-        memeStart: lastCommentTrackEnd(
-          project,
-          "meme",
-          TOPIC_POST_COMMENT_INDEX,
-          afterVoice
-        ),
-        videoStart: lastCommentTrackEnd(
-          project,
-          "video",
-          TOPIC_POST_COMMENT_INDEX,
-          afterVoice
-        ),
-        sfxStart: lastCommentTrackEnd(
-          project,
-          "sfx",
-          TOPIC_POST_COMMENT_INDEX,
-          afterVoice
-        ),
-        idPrefix: "topic"
-      })
-    );
-  }
-
-  const hasTopicMeme = project.clips.some(
-    (clip) =>
-      (clip.trackId === "meme" || clip.trackId === "video") &&
-      (clip.commentIndex === null || clip.commentIndex === undefined)
-  );
-  if (!hasTopicMeme) {
-    const title = project.clips.find((clip) => clip.trackId === "title-card");
-    clips.push(
-      addPlaceholderClip({
-        id: "topic-meme-add",
-        trackId: "meme",
-        start: 0,
-        duration: title?.duration ?? PLACEHOLDER_DURATION,
-        target: { kind: "topic-meme" }
-      })
-    );
-  }
 
   if (!project.clips.some((clip) => clip.trackId === "title-card")) {
     clips.push(
@@ -801,7 +722,6 @@ export function getTimelineTracks(
     });
   }
 
-  let topicMeme = false;
   for (const entry of entries) {
     const blocks = getSceneBlocks(entry.scene);
     const isTopic =
@@ -846,7 +766,6 @@ export function getTimelineTracks(
           if (overlay.type !== "meme") {
             continue;
           }
-          topicMeme = true;
           clips.push({
             id: "topic-meme",
             trackId,
@@ -886,48 +805,7 @@ export function getTimelineTracks(
           }
         });
       }
-
-      clips.push(
-        ...overlayPlaceholders({
-          commentIndex,
-          memeStart: lastOverlayEnd(
-            block.overlays,
-            "meme",
-            entry.start,
-            postVoiceStart,
-            isTopic ? postVoiceStart : undefined
-          ),
-          videoStart: lastOverlayEnd(
-            block.overlays,
-            "video",
-            entry.start,
-            postVoiceStart,
-            isTopic ? postVoiceStart : undefined
-          ),
-          sfxStart: lastOverlayEnd(
-            block.overlays,
-            "sfx",
-            entry.start,
-            postVoiceStart,
-            isTopic ? postVoiceStart : undefined
-          ),
-          idPrefix: isTopic ? "topic" : undefined
-        })
-      );
     }
-  }
-
-  if (!topicMeme) {
-    clips.push({
-      id: "topic-meme-add",
-      trackId: "meme",
-      start: 0,
-      duration: timeline.topicIntro?.blocksDuration ?? PLACEHOLDER_DURATION,
-      label: "+",
-      editable: true,
-      placeholder: true,
-      target: { kind: "topic-meme" }
-    });
   }
 
   return TRACK_IDS.filter(isEditorTimelineTrack).map((id) => ({

@@ -189,6 +189,7 @@ function visualStyle(
     left: `${left}%`,
     top: `${top}%`,
     transform: `translate(-50%, -50%)${shakeShift} scale(${zoom})`,
+    transformOrigin: "center center",
     objectFit: "contain",
     opacity,
     zIndex: TRACK_Z[clip.trackId] ?? 1,

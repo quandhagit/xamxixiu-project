@@ -21,6 +21,7 @@ import {
   TRACK_TITLE_COLORS,
   TIMELINE_SELECTION_KEEP_SELECTOR,
   activeSceneBandId,
+  canMoveClipOnTimeline,
   clipBarWidth,
   clipCanRemove,
   clipPointerIntent,
@@ -669,7 +670,8 @@ function TimelineTracksComponent({
                       ? voicePeaks?.[clip.file]
                       : undefined;
                   const selected = selectedClipId === clip.id;
-                  const canDrag = Boolean(clip.editable && !clip.locked);
+                  const canTrim = Boolean(clip.editable && !clip.locked);
+                  const canMove = canMoveClipOnTimeline(clip);
                   return (
                     <div
                       key={clip.id}
@@ -719,7 +721,7 @@ function TimelineTracksComponent({
                           if (disabled || event.button !== 0) {
                             return;
                           }
-                          if (!canDrag) {
+                          if (!canMove) {
                             event.stopPropagation();
                             onSelectClip?.(clip.id);
                             onSeek(clip.start);
@@ -738,9 +740,11 @@ function TimelineTracksComponent({
                           clip.placeholder
                             ? "border border-dashed border-white/20 bg-transparent text-ink-3"
                             : `${TRACK_COLORS[track.id]} bg-gradient-to-b from-white/15 to-transparent`,
-                          canDrag
+                          canMove
                             ? "hover:brightness-125"
-                            : "cursor-default opacity-70"
+                            : canTrim
+                              ? "hover:brightness-125 cursor-default"
+                              : "cursor-default opacity-70"
                         ].join(" ")}
                       >
                         {peaks && peaks.length > 0 ? (
@@ -770,7 +774,7 @@ function TimelineTracksComponent({
                             type="button"
                             aria-label="Trim in"
                             className="absolute inset-y-0 left-0 z-10 w-1.5 cursor-ew-resize touch-none bg-transparent hover:bg-white/35"
-                            disabled={disabled || clip.locked}
+                            disabled={disabled || !canTrim}
                             onPointerDown={(event) => {
                               beginDrag(event, {
                                 clipId: clip.id,
@@ -784,7 +788,7 @@ function TimelineTracksComponent({
                             type="button"
                             aria-label="Trim out"
                             className="absolute inset-y-0 right-0 z-10 w-1.5 cursor-ew-resize touch-none bg-transparent hover:bg-white/35"
-                            disabled={disabled || clip.locked}
+                            disabled={disabled || !canTrim}
                             onPointerDown={(event) => {
                               beginDrag(event, {
                                 clipId: clip.id,

@@ -80,6 +80,7 @@ function visualStyle(
     `left:${left}%`,
     `top:${top}%`,
     "transform:translate(-50%,-50%)",
+    "transform-origin:center center",
     `width:${width}`,
     "max-height:100%",
     "object-fit:contain"
@@ -201,10 +202,10 @@ function gsapFades(
       const rise = duration * POP_PEAK_AT;
       const fall = duration - rise;
       lines.push(
-        `tl.fromTo("#${cssEscape(clip.id)}", { scale: ${POP_FROM} }, { scale: ${POP_PEAK}, duration: ${rise} }, ${clip.start});`
+        `tl.fromTo("#${cssEscape(clip.id)}", { scale: ${POP_FROM}, xPercent: -50, yPercent: -50 }, { scale: ${POP_PEAK}, xPercent: -50, yPercent: -50, duration: ${rise} }, ${clip.start});`
       );
       lines.push(
-        `tl.to("#${cssEscape(clip.id)}", { scale: 1, duration: ${fall} }, ${clip.start + rise});`
+        `tl.to("#${cssEscape(clip.id)}", { scale: 1, xPercent: -50, yPercent: -50, duration: ${fall} }, ${clip.start + rise});`
       );
     }
     if (
@@ -239,7 +240,7 @@ function gsapFades(
     }
     if (motion === "zoom-in" && duration > 0) {
       lines.push(
-        `tl.fromTo("#${cssEscape(clip.id)}", { scale: ${ZOOM_IN_FROM} }, { scale: 1, duration: ${duration} }, ${clip.start});`
+        `tl.fromTo("#${cssEscape(clip.id)}", { scale: ${ZOOM_IN_FROM}, xPercent: -50, yPercent: -50 }, { scale: 1, xPercent: -50, yPercent: -50, duration: ${duration} }, ${clip.start});`
       );
     }
     if (motion === "shake" && duration > 0) {

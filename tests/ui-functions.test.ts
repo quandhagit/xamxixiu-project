@@ -202,6 +202,7 @@ import {
   applyImageEffectToSpec,
   applyTimelineProjectLayout,
   isAnimatedVisual,
+  overlayKeepAnchorExpr,
   overlayPixelFormat,
   visualFilters
 } from "../src/export/video-exporter";
@@ -217,6 +218,7 @@ import {
 import { assetFileName, assetMediaSrc } from "../renderer/features/preview/asset-media";
 import { isIgnorableStreamClosedError } from "../src/electron/stream-closed-error";
 import {
+  canMoveClipOnTimeline,
   clipBarWidth,
   clipCanRemove,
   clipChooseLabel,
@@ -226,6 +228,8 @@ import {
   findTrackClip,
   formatClipLabel,
   getProjectTracks,
+  reactionAddLabel,
+  reactionAddTargets,
   getSceneBands,
   getTimelineSceneBands,
   getTimelineTracks,
@@ -2323,8 +2327,6 @@ describe("watermark drift", () => {
 describe("timeline tracks", () => {
   it("exposes the track ids including beep", () => {
     assert.deepEqual([...TRACK_IDS], [
-      "background",
-      "title-card",
       "images",
       "meme",
       "sfx",
@@ -2332,8 +2334,14 @@ describe("timeline tracks", () => {
       "watermark",
       "voice",
       "beep",
+      "title-card",
+      "background",
       "music"
     ]);
+    assert.deepEqual(
+      TRACK_IDS.filter(isEditorTimelineTrack).slice(-3),
+      ["title-card", "background", "music"]
+    );
     assert.equal(TRACK_LABELS.voice, "Voice");
     assert.equal(TRACK_LABELS.beep, "Beep");
     assert.equal(TRACK_LABELS.watermark, "Watermark");
@@ -2389,6 +2397,18 @@ describe("timeline tracks", () => {
       commentIndex: 0,
       clipId: sfx?.id
     });
+    assert.equal(
+      tracks.some((track) =>
+        track.clips.some(
+          (clip) =>
+            clip.placeholder &&
+            (clip.trackId === "meme" ||
+              clip.trackId === "video" ||
+              clip.trackId === "sfx")
+        )
+      ),
+      false
+    );
   });
 
   it("only allows removing meme, video, sfx, topic, and beep clips", () => {
@@ -2500,16 +2520,20 @@ describe("timeline tracks", () => {
     assert.equal(canRemoveTimelineAsset(sfx!.target!), true);
     assert.equal(
       byId.meme?.clips.some((clip) => clip.id === "meme-add-0" && clip.placeholder),
-      true
+      false
     );
     assert.equal(
       byId.video?.clips.some((clip) => clip.id === "video-add-0" && clip.placeholder),
-      true
+      false
     );
     assert.equal(
       byId.sfx?.clips.some((clip) => clip.id === "sfx-add-0" && clip.placeholder),
-      true
+      false
     );
+    assert.equal(canMoveClipOnTimeline(meme!), false);
+    assert.equal(canMoveClipOnTimeline(video!), false);
+    assert.equal(canMoveClipOnTimeline(sfx!), false);
+    assert.equal(canMoveClipOnTimeline(background!), true);
 
     assert.equal(clipOpensAssetPicker(voice!), false);
     assert.equal(
@@ -2541,7 +2565,7 @@ describe("timeline tracks", () => {
     );
   });
 
-  it("adds meme, video, and sfx placeholders after each comment voice", () => {
+  it("hides meme, video, and sfx placeholders and adds them from the comment image panel", () => {
     const source = timeline();
     const comment = source.scenes[1];
     if (comment) {
@@ -2551,68 +2575,57 @@ describe("timeline tracks", () => {
     const byId = Object.fromEntries(
       tracks.map((track) => [track.id, track])
     );
-    const memeAdd = byId.meme?.clips.find((clip) => clip.id === "meme-add-0");
-    const videoAdd = byId.video?.clips.find((clip) => clip.id === "video-add-0");
-    const sfxAdd = byId.sfx?.clips.find((clip) => clip.id === "sfx-add-0");
     const titleAdd = byId["title-card"]?.clips.find(
       (clip) => clip.id === "title-card-add"
     );
-    const topicAdd = byId.meme?.clips.find(
-      (clip) => clip.id === "topic-meme-add"
-    );
 
-    assert.equal(memeAdd?.placeholder, true);
-    assert.deepEqual(memeAdd?.target, { kind: "meme", commentIndex: 0 });
-    assert.equal(videoAdd?.placeholder, true);
-    assert.deepEqual(videoAdd?.target, { kind: "video", commentIndex: 0 });
-    assert.equal(sfxAdd?.placeholder, true);
-    assert.deepEqual(sfxAdd?.target, { kind: "sfx", commentIndex: 0 });
+    assert.equal(
+      tracks.some((track) =>
+        track.clips.some((clip) => clip.placeholder && clip.trackId !== "title-card")
+      ),
+      false
+    );
     assert.equal(titleAdd?.placeholder, true);
     assert.deepEqual(titleAdd?.target, { kind: "topic-title" });
-    assert.equal(topicAdd?.placeholder, true);
-    assert.deepEqual(topicAdd?.target, { kind: "topic-meme" });
-    assert.equal(clipOpensAssetPicker(memeAdd!), true);
-    assert.equal(clipCanRemove(memeAdd!), false);
-    assert.equal(clipHasAssetPickerTarget(memeAdd!), true);
+    assert.deepEqual(
+      reactionAddTargets({ trackId: "images", commentIndex: 0 }),
+      [
+        { kind: "meme", commentIndex: 0 },
+        { kind: "video", commentIndex: 0 },
+        { kind: "sfx", commentIndex: 0 }
+      ]
+    );
+    assert.equal(reactionAddLabel({ kind: "meme", commentIndex: 0 }), "Thêm meme");
+    assert.equal(reactionAddLabel({ kind: "video", commentIndex: 0 }), "Thêm video");
+    assert.equal(reactionAddLabel({ kind: "sfx", commentIndex: 0 }), "Thêm SFX");
     const project = videoTimelineToProject(source);
-    assert.equal(findTrackClip(project, "meme-add-0")?.placeholder, true);
+    assert.equal(findTrackClip(project, "meme-add-0"), undefined);
     assert.equal(findTrackClip(project, "missing"), undefined);
+    const workspace = readFileSync(
+      path.join(repoRoot, "renderer/features/preview/TimelineWorkspace.tsx"),
+      "utf8"
+    );
+    assert.match(workspace, /reactionAddTargets/);
+    assert.match(workspace, /reactionAddLabel/);
   });
 
-  it("adds meme, video, and sfx placeholders after the topic voice", () => {
-    const tracks = getProjectTracks(videoTimelineToProject(timeline()));
-    const byId = Object.fromEntries(
-      tracks.map((track) => [track.id, track])
+  it("adds topic-post reaction targets from the topic image or title card", () => {
+    assert.deepEqual(
+      reactionAddTargets({ trackId: "images", commentIndex: null }),
+      [
+        { kind: "meme", commentIndex: TOPIC_POST_COMMENT_INDEX },
+        { kind: "video", commentIndex: TOPIC_POST_COMMENT_INDEX },
+        { kind: "sfx", commentIndex: TOPIC_POST_COMMENT_INDEX }
+      ]
     );
-    const memeAdd = byId.meme?.clips.find((clip) => clip.id === "meme-add-topic");
-    const videoAdd = byId.video?.clips.find(
-      (clip) => clip.id === "video-add-topic"
+    assert.deepEqual(
+      reactionAddTargets({ trackId: "title-card" }),
+      reactionAddTargets({ trackId: "images", commentIndex: null })
     );
-    const sfxAdd = byId.sfx?.clips.find((clip) => clip.id === "sfx-add-topic");
-    const topicVoice = byId.voice?.clips.find((clip) =>
-      clip.id.startsWith("voice-topic")
-    );
-
-    assert.equal(memeAdd?.placeholder, true);
-    assert.deepEqual(memeAdd?.target, {
-      kind: "meme",
-      commentIndex: TOPIC_POST_COMMENT_INDEX
-    });
-    assert.equal(videoAdd?.placeholder, true);
-    assert.deepEqual(videoAdd?.target, {
-      kind: "video",
-      commentIndex: TOPIC_POST_COMMENT_INDEX
-    });
-    assert.equal(sfxAdd?.placeholder, true);
-    assert.deepEqual(sfxAdd?.target, {
-      kind: "sfx",
-      commentIndex: TOPIC_POST_COMMENT_INDEX
-    });
-    assert.equal(memeAdd?.start, (topicVoice?.start ?? 0) + (topicVoice?.duration ?? 0));
-    assert.equal(clipOpensAssetPicker(memeAdd!), true);
+    assert.deepEqual(reactionAddTargets({ trackId: "voice" }), []);
   });
 
-  it("keeps a topic-post meme placeholder after one already exists", () => {
+  it("keeps a topic-post meme after one already exists", () => {
     const source = timeline();
     const topic = source.scenes[0];
     if (topic) {
@@ -2633,22 +2646,35 @@ describe("timeline tracks", () => {
     assert.equal(postMeme?.trackId, "meme");
     const tracks = getProjectTracks(project);
     const memeTrack = tracks.find((track) => track.id === "meme");
-    const add = memeTrack?.clips.find((clip) => clip.id === "meme-add-topic");
-    assert.equal(add?.placeholder, true);
-    assert.ok((add?.start ?? 0) >= (postMeme?.start ?? 0) + (postMeme?.duration ?? 0) - 0.0001);
+    assert.equal(
+      memeTrack?.clips.some((clip) => clip.id === "meme-add-topic"),
+      false
+    );
     assert.equal(
       memeTrack?.clips.some((clip) => clip.file === "after-topic.png"),
       true
     );
+    assert.equal(canMoveClipOnTimeline({
+      trackId: "meme",
+      editable: true,
+      locked: false
+    }), false);
+    const tracksSource = readFileSync(
+      path.join(repoRoot, "renderer/features/preview/TimelineTracks.tsx"),
+      "utf8"
+    );
+    assert.match(tracksSource, /canMoveClipOnTimeline\(clip\)/);
+    assert.match(tracksSource, /if \(!canMove\)/);
+    assert.match(tracksSource, /disabled=\{disabled \|\| !canTrim\}/);
   });
 
-  it("keeps a meme placeholder when that comment already has a meme", () => {
+  it("keeps the comment meme without a follow-up placeholder", () => {
     const tracks = getProjectTracks(videoTimelineToProject(timeline()));
     const memeTrack = tracks.find((track) => track.id === "meme");
-    const existing = memeTrack?.clips.find((clip) => clip.file === "meme.png");
-    const add = memeTrack?.clips.find((clip) => clip.id === "meme-add-0");
-    assert.equal(add?.placeholder, true);
-    assert.ok((add?.start ?? 0) >= (existing?.start ?? 0) + (existing?.duration ?? 0) - 0.0001);
+    assert.equal(
+      memeTrack?.clips.some((clip) => clip.id === "meme-add-0"),
+      false
+    );
     assert.equal(
       memeTrack?.clips.some((clip) => clip.file === "meme.png"),
       true
@@ -3631,6 +3657,38 @@ describe("video visual filters", () => {
     assert.equal(mediaType("memes/still.png"), "photo");
     assert.equal(isAnimatedVisual("overlays-12.gif"), true);
     assert.equal(isAnimatedVisual("comment-01.png"), false);
+  });
+
+  it("keeps zoom overlays anchored to the live frame size so they do not snap", () => {
+    assert.equal(
+      overlayKeepAnchorExpr(40, 200, "w", 100),
+      "'40+100*(1-w/200)'"
+    );
+    assert.equal(
+      overlayKeepAnchorExpr(80, 400, "h"),
+      "'80+200*(1-h/400)'"
+    );
+    const filters = visualFilters(
+      {
+        item: {
+          start: 1,
+          duration: 3,
+          entrance: "zoom-in",
+          animationDuration: 0.35
+        },
+        width: 800,
+        height: 400,
+        preScaled: true
+      },
+      30
+    );
+    assert.match(filters, /if\(gte\(/);
+    assert.match(filters, /eval=frame/);
+    const compile = readFileSync(
+      path.join(repoRoot, "src/hyperframes/compile.ts"),
+      "utf8"
+    );
+    assert.match(compile, /xPercent: -50, yPercent: -50/);
   });
 });
 
