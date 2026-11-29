@@ -38,6 +38,7 @@ import {
   previewSeekThreshold,
   previewTimeFromBar
 } from "./preview-timeline";
+import type { PreviewClockListener } from "./use-timeline-preview";
 import {
   isPreviewFullscreen,
   previewFrameClass,
@@ -99,6 +100,90 @@ function clipOpacity(clip: TimelineClip, time: number): number {
     opacity *= Math.max(0, clip.duration - local) / clip.fadeOut;
   }
   return Math.max(0, Math.min(1, opacity));
+}
+
+function clipNeedsLiveFrame(
+  clip: TimelineClip,
+  time: number,
+  imageEffect: ImageEffectStyle
+): boolean {
+  if (!clipActive(clip, time)) {
+    return false;
+  }
+  const local = time - clip.start;
+  if (clip.fadeIn > 0 && local < clip.fadeIn) {
+    return true;
+  }
+  if (clip.fadeOut > 0 && local > clip.duration - clip.fadeOut) {
+    return true;
+  }
+  if (clip.trackId === "images") {
+    const effect = resolveClipImageEffect(clip, imageEffect);
+    if (
+      effect.entrance !== "none" &&
+      imageEffectProgress(local, effect.duration) < 1
+    ) {
+      return true;
+    }
+  }
+  return (
+    clipHasTimedMotion(clip) &&
+    clipFlyUpProgress(local, clip.animationDuration) < 1
+  );
+}
+
+function applyLiveStyle(element: HTMLElement, style: CSSProperties): void {
+  if (typeof style.left === "string") {
+    element.style.left = style.left;
+  }
+  if (typeof style.top === "string") {
+    element.style.top = style.top;
+  }
+  if (typeof style.transform === "string") {
+    element.style.transform = style.transform;
+  }
+  if (typeof style.opacity === "number") {
+    element.style.opacity = String(style.opacity);
+  }
+}
+
+function syncClipMedia(
+  media: HTMLMediaElement,
+  clip: TimelineClip,
+  time: number,
+  playing: boolean,
+  audible: boolean,
+  tight: boolean
+): void {
+  if (!clipActive(clip, time)) {
+    if (!media.paused) {
+      media.pause();
+    }
+    return;
+  }
+  const target = Math.max(0, clip.trimIn + (time - clip.start));
+  if (media.readyState >= 1 && media.duration > 0) {
+    if (target >= media.duration) {
+      if (!media.paused) {
+        media.pause();
+      }
+      return;
+    }
+    const drift = Math.abs(media.currentTime - target);
+    const limit = previewSeekThreshold(!tight && playing && !media.paused);
+    if (drift > limit) {
+      media.currentTime = Math.min(target, media.duration - 0.01);
+    }
+  }
+  media.volume = audible ? Math.max(0, Math.min(1, clip.volume)) : 0;
+  media.muted = clipMutesVideoElement(clip) || !audible;
+  if (playing && audible) {
+    if (media.paused) {
+      void media.play().catch(() => undefined);
+    }
+  } else if (!media.paused) {
+    media.pause();
+  }
 }
 
 function mutedByBeep(
@@ -250,22 +335,33 @@ function PreviewClip({
       return;
     }
     if (!visible) {
-      media.pause();
+      if (!media.paused) {
+        media.pause();
+      }
       return;
     }
     const target = Math.max(0, clip.trimIn + (time - clip.start));
     const sync = (): void => {
+      if (media.duration > 0 && target >= media.duration) {
+        if (!media.paused) {
+          media.pause();
+        }
+        return;
+      }
       if (
         media.duration > 0 &&
-        Math.abs(media.currentTime - target) > previewSeekThreshold(playing)
+        Math.abs(media.currentTime - target) >
+          previewSeekThreshold(playing && !media.paused)
       ) {
-        media.currentTime = Math.min(target, Math.max(0, media.duration - 0.01));
+        media.currentTime = Math.min(target, media.duration - 0.01);
       }
       media.volume = muted ? 0 : Math.max(0, Math.min(1, clip.volume));
       media.muted = clipMutesVideoElement(clip) || muted;
       if (playing && !muted) {
-        void media.play().catch(() => undefined);
-      } else {
+        if (media.paused) {
+          void media.play().catch(() => undefined);
+        }
+      } else if (!media.paused) {
         media.pause();
       }
     };
@@ -392,15 +488,34 @@ function PreviewSeekBar({
   time,
   duration,
   onSeek,
-  onScrubbingChange
+  onScrubbingChange,
+  subscribeTime
 }: {
   time: number;
   duration: number;
   onSeek: (time: number) => void;
   onScrubbingChange?: (scrubbing: boolean) => void;
+  subscribeTime?: (listener: PreviewClockListener) => () => void;
 }): React.ReactElement {
   const barRef = useRef<HTMLDivElement>(null);
+  const fillRef = useRef<HTMLDivElement>(null);
+  const knobRef = useRef<HTMLDivElement>(null);
   const percent = previewProgressPercent(time, duration);
+
+  useEffect(() => {
+    if (!subscribeTime) {
+      return;
+    }
+    return subscribeTime((next) => {
+      const nextPercent = previewProgressPercent(next, duration);
+      if (fillRef.current) {
+        fillRef.current.style.width = `${nextPercent}%`;
+      }
+      if (knobRef.current) {
+        knobRef.current.style.left = `${nextPercent}%`;
+      }
+    });
+  }, [duration, subscribeTime]);
 
   useEffect(() => {
     return () => onScrubbingChange?.(false);
@@ -456,10 +571,12 @@ function PreviewSeekBar({
     >
       <div className="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded-full bg-white/25" />
       <div
+        ref={fillRef}
         className="absolute top-1/2 left-0 h-1 -translate-y-1/2 rounded-full bg-white"
         style={{ width: `${percent}%` }}
       />
       <div
+        ref={knobRef}
         className="absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow"
         style={{ left: `${percent}%` }}
       />
@@ -481,7 +598,9 @@ export const HyperframesPlayer = memo(function HyperframesPlayer({
   onSeek,
   onScrubbingChange,
   onSelectClip,
-  onPositionCommit
+  onPositionCommit,
+  timeRef,
+  subscribeTime
 }: {
   project?: TimelineProject;
   assets: Record<string, string>;
@@ -497,21 +616,145 @@ export const HyperframesPlayer = memo(function HyperframesPlayer({
   onScrubbingChange?: (scrubbing: boolean) => void;
   onSelectClip?: (clipId: string | undefined) => void;
   onPositionCommit?: (clipId: string, x: number, y: number) => void;
+  timeRef?: React.RefObject<number>;
+  subscribeTime?: (listener: PreviewClockListener) => () => void;
 }): React.ReactElement {
   const mediaRefs = useRef<Record<string, HTMLMediaElement | null>>({});
   const hostRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
+  const labelRef = useRef<HTMLParagraphElement>(null);
+  const timeLabelRef = useRef<HTMLSpanElement>(null);
+  const watermarkRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<OverlayDrag | null>(null);
+  const shownRef = useRef(new Set<string>());
+  const liveRef = useRef(new Set<string>());
   const [draggingId, setDraggingId] = useState<string>();
   const [nativeFullscreen, setNativeFullscreen] = useState(false);
   const [overlayFullscreen, setOverlayFullscreen] = useState(false);
   const clips = project?.clips ?? [];
   const duration = Math.max(project?.totalDuration ?? 1, 1);
+  const renderTime = timeRef?.current ?? currentTime;
   const stageMode = previewStageMode({
     native: nativeFullscreen,
     overlay: overlayFullscreen
   });
   const [stageScale, setStageScale] = useState(1);
+  const frameState = useRef({
+    project,
+    playing,
+    captureStyle,
+    titleStyle,
+    imageEffect,
+    watermarkStyle,
+    duration
+  });
+  frameState.current = {
+    project,
+    playing,
+    captureStyle,
+    titleStyle,
+    imageEffect,
+    watermarkStyle,
+    duration
+  };
+
+  useEffect(() => {
+    if (!subscribeTime) {
+      return;
+    }
+    return subscribeTime((time, mode) => {
+      const frame = frameRef.current;
+      const current = frameState.current;
+      const currentProject = current.project;
+      if (!frame || !currentProject) {
+        return;
+      }
+      const playingNow = mode !== "hold" && current.playing;
+      const tight = mode !== "play";
+      const nodes = new Map<string, HTMLElement>();
+      frame.querySelectorAll<HTMLElement>("[data-clip-id]").forEach((node) => {
+        const id = node.dataset.clipId;
+        if (id) {
+          nodes.set(id, node);
+        }
+      });
+      const dragging = dragRef.current?.clipId;
+      for (const clip of currentProject.clips) {
+        const active = clipActive(clip, time);
+        const wasShown = shownRef.current.has(clip.id);
+        const node = nodes.get(clip.id);
+        if (node && clip.kind !== "audio") {
+          if (wasShown !== active) {
+            node.classList.toggle("hidden", !active);
+          }
+          const live = clipNeedsLiveFrame(clip, time, current.imageEffect);
+          const wasLive = liveRef.current.has(clip.id);
+          if (active && dragging !== clip.id && (!wasShown || live || wasLive)) {
+            applyLiveStyle(
+              node,
+              visualStyle(
+                clip,
+                time,
+                current.captureStyle,
+                current.titleStyle,
+                current.imageEffect
+              )
+            );
+          }
+          if (live) {
+            liveRef.current.add(clip.id);
+          } else {
+            liveRef.current.delete(clip.id);
+          }
+        }
+        if (active) {
+          shownRef.current.add(clip.id);
+        } else {
+          shownRef.current.delete(clip.id);
+          liveRef.current.delete(clip.id);
+        }
+        const media = mediaRefs.current[clip.id];
+        if (media) {
+          const ducked =
+            clip.kind === "audio" &&
+            mutedByBeep(currentProject, clip, time);
+          syncClipMedia(
+            media,
+            clip,
+            time,
+            playingNow,
+            !ducked,
+            tight || (active && !wasShown)
+          );
+        }
+      }
+      if (watermarkRef.current && watermarkHasText(current.watermarkStyle)) {
+        const point = watermarkPoint(
+          time,
+          current.watermarkStyle,
+          WATERMARK_CANVAS
+        );
+        watermarkRef.current.style.left = `${point.x}px`;
+        watermarkRef.current.style.top = `${point.y}px`;
+      }
+      if (timeLabelRef.current) {
+        timeLabelRef.current.textContent = `${time.toFixed(1)}/${current.duration.toFixed(1)}s`;
+      }
+      if (labelRef.current) {
+        const visible = currentProject.clips.filter(
+          (clip) => clip.kind !== "audio" && clipActive(clip, time)
+        );
+        const flying = visible.find(
+          (clip) =>
+            clipHasTimedMotion(clip) &&
+            clipFlyUpProgress(time - clip.start, clip.animationDuration) < 1
+        );
+        labelRef.current.textContent = flying
+          ? `${flying.label} · ${clipAnimationLabel(flying)}`
+          : visible[visible.length - 1]?.label ?? "Timeline";
+      }
+    });
+  }, [subscribeTime]);
 
   useLayoutEffect(() => {
     const frame = frameRef.current;
@@ -566,26 +809,26 @@ export const HyperframesPlayer = memo(function HyperframesPlayer({
 
   const activeLabel = useMemo(() => {
     const visible = clips.filter(
-      (clip) => clip.kind !== "audio" && clipActive(clip, currentTime)
+      (clip) => clip.kind !== "audio" && clipActive(clip, renderTime)
     );
     const flying = visible.find((clip) => {
       return (
         clipHasTimedMotion(clip) &&
-        clipFlyUpProgress(currentTime - clip.start, clip.animationDuration) < 1
+        clipFlyUpProgress(renderTime - clip.start, clip.animationDuration) < 1
       );
     });
     if (flying) {
       return `${flying.label} · ${clipAnimationLabel(flying)}`;
     }
     return visible[visible.length - 1]?.label ?? "Timeline";
-  }, [clips, currentTime]);
+  }, [clips, renderTime]);
 
   function handleToggle(): void {
     if (!playing && project) {
       for (const clip of project.clips) {
         if (
           (clip.kind !== "audio" && clip.kind !== "video") ||
-          !clipActive(clip, currentTime)
+          !clipActive(clip, renderTime)
         ) {
           continue;
         }
@@ -593,7 +836,7 @@ export const HyperframesPlayer = memo(function HyperframesPlayer({
         if (
           media &&
           assets[clip.file] &&
-          !(clip.kind === "audio" && mutedByBeep(project, clip, currentTime))
+          !(clip.kind === "audio" && mutedByBeep(project, clip, renderTime))
         ) {
           void media.play().catch(() => undefined);
         }
@@ -737,15 +980,15 @@ export const HyperframesPlayer = memo(function HyperframesPlayer({
           if (!src && clip.trackId !== "title-card") {
             return null;
           }
-          const visible = clipActive(clip, currentTime);
+          const visible = clipActive(clip, renderTime);
           const muted =
-            clip.kind === "audio" && mutedByBeep(project, clip, currentTime);
+            clip.kind === "audio" && mutedByBeep(project, clip, renderTime);
           return (
             <PreviewClip
               key={clip.id}
               clip={clip}
               src={src}
-              time={currentTime}
+              time={renderTime}
               playing={playing}
               muted={muted}
               visible={visible}
@@ -770,10 +1013,11 @@ export const HyperframesPlayer = memo(function HyperframesPlayer({
         })}
         {watermarkHasText(watermarkStyle) ? (
           <div
+            ref={watermarkRef}
             style={{
               position: "absolute",
-              left: `${watermarkPoint(currentTime, watermarkStyle, WATERMARK_CANVAS).x}px`,
-              top: `${watermarkPoint(currentTime, watermarkStyle, WATERMARK_CANVAS).y}px`,
+              left: `${watermarkPoint(renderTime, watermarkStyle, WATERMARK_CANVAS).x}px`,
+              top: `${watermarkPoint(renderTime, watermarkStyle, WATERMARK_CANVAS).y}px`,
               fontFamily: watermarkStyle.fontFamily,
               fontSize: `${overlayCanvasPx(watermarkStyle.fontSize)}px`,
               fontWeight: 700,
@@ -799,10 +1043,11 @@ export const HyperframesPlayer = memo(function HyperframesPlayer({
           <div className="pointer-events-auto flex flex-col gap-1">
             {expanded && onSeek ? (
               <PreviewSeekBar
-                time={currentTime}
+                time={renderTime}
                 duration={duration}
                 onSeek={onSeek}
                 onScrubbingChange={onScrubbingChange}
+                subscribeTime={subscribeTime}
               />
             ) : null}
             <div className="flex items-center gap-1">
@@ -819,11 +1064,17 @@ export const HyperframesPlayer = memo(function HyperframesPlayer({
                 <Play className="h-3.5 w-3.5" fill="currentColor" />
               )}
             </button>
-            <p className="min-w-0 flex-1 truncate text-[11px] text-white/85">
+            <p
+              ref={labelRef}
+              className="min-w-0 flex-1 truncate text-[11px] text-white/85"
+            >
               {activeLabel}
             </p>
-            <span className="shrink-0 text-[10px] tabular-nums text-white/70">
-              {currentTime.toFixed(1)}/{duration.toFixed(1)}s
+            <span
+              ref={timeLabelRef}
+              className="shrink-0 text-[10px] tabular-nums text-white/70"
+            >
+              {renderTime.toFixed(1)}/{duration.toFixed(1)}s
             </span>
             <button
               type="button"

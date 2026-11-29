@@ -1,4 +1,7 @@
 export const WAVEFORM_BAR_PITCH_PX = 2;
+export const WAVEFORM_PEAKS_PER_SECOND = 32;
+export const WAVEFORM_PEAKS_MIN = 240;
+export const WAVEFORM_PEAKS_MAX = 8192;
 
 export function waveformBarCount(
   widthPx: number,
@@ -8,6 +11,19 @@ export function waveformBarCount(
     return 0;
   }
   return Math.max(1, Math.floor(widthPx / pitchPx));
+}
+
+export function waveformBucketCount(durationSeconds: number): number {
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
+    return WAVEFORM_PEAKS_MIN;
+  }
+  return Math.min(
+    WAVEFORM_PEAKS_MAX,
+    Math.max(
+      WAVEFORM_PEAKS_MIN,
+      Math.ceil(durationSeconds * WAVEFORM_PEAKS_PER_SECOND)
+    )
+  );
 }
 
 export function sampleWaveformPeaks(
@@ -44,7 +60,7 @@ export function waveformBarHeightPercent(peak: number): number {
 
 export async function computeWaveformPeaks(
   url: string,
-  buckets = 240
+  buckets?: number
 ): Promise<number[]> {
   if (!url || typeof AudioContext === "undefined") {
     return [];
@@ -54,9 +70,10 @@ export async function computeWaveformPeaks(
     const response = await fetch(url);
     const buffer = await context.decodeAudioData(await response.arrayBuffer());
     const data = buffer.getChannelData(0);
-    const size = Math.max(1, Math.floor(data.length / buckets));
+    const count = buckets ?? waveformBucketCount(buffer.duration);
+    const size = Math.max(1, Math.floor(data.length / count));
     const peaks: number[] = [];
-    for (let index = 0; index < buckets; index += 1) {
+    for (let index = 0; index < count; index += 1) {
       let sum = 0;
       const start = index * size;
       for (let sample = start; sample < start + size && sample < data.length; sample += 1) {

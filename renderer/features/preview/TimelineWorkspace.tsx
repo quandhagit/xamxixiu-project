@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  startTransition,
   useEffect,
   useMemo,
   useRef,
@@ -15,6 +16,13 @@ import type {
 } from "../../../src/electron/ipc-types";
 import { canRemoveTimelineAsset } from "../../../src/timeline/replace-asset";
 import { isBulkClearableOverlayClip } from "../../../src/timeline/comment-overlay-clips";
+import {
+  addCustomOverlay,
+  customAddLabel,
+  customKeepsSourceDuration,
+  isCustomOverlay,
+  replaceCustomOverlayFile
+} from "../../../src/timeline/custom-overlay";
 import type { ProjectState } from "../../../src/project/store";
 import type { VideoTimeline } from "../../../src/types";
 import type { CommentCaptureStyle } from "../../../src/capture-style";
@@ -27,7 +35,10 @@ import {
   type ImageEffectStyle
 } from "../../../src/image-effect";
 import type { WatermarkStyle } from "../../../src/watermark-style";
-import type { TimelineProject } from "../../../src/timeline/project";
+import type {
+  TimelineClip,
+  TimelineProject
+} from "../../../src/timeline/project";
 import {
   DEFAULT_AUTO_FORMAT
 } from "../../../src/timeline/project";
@@ -40,7 +51,6 @@ import {
   /* setClipComboLocked, */
   setClipFades,
   setClipImageEffect,
-  /* setClipLocked, */
   setClipPosition,
   setClipScale,
   setClipSfxOffset,
@@ -85,21 +95,25 @@ import { canMoveClipOnPreview } from "../../../src/timeline/clip-position";
 import {
   AssetPickerDialog
 } from "./AssetPickerDialog";
+import { assetMediaSrc } from "./asset-media";
 import {
   assetsForTarget,
   pickerTitle,
   selectedAssetId
 } from "./asset-picker";
+import { probeMediaDuration } from "./media-duration";
 import {
   clipCanRemove,
   clipChooseLabel,
   clipHasAssetPickerTarget,
   findTrackClip,
+  isAudioTrack,
   reactionAddLabel,
   reactionAddTargets,
   type TimelineTrackClip
 } from "./timeline-tracks";
 import { TimelineTracks } from "./TimelineTracks";
+import { afterNextPaint, timelineBusyLabel } from "./timeline-ready";
 import { useTimelinePreview } from "./use-timeline-preview";
 import { useErrorToast } from "../app/ErrorToast";
 import { Button } from "../ui/Button";
@@ -133,7 +147,9 @@ interface TimelineWorkspaceProps {
   visible?: boolean;
   loading: boolean;
   onProjectUpdated: (project: ProjectState) => Promise<void> | void;
-  onTimelineProjectChange?: (project: TimelineProject) => void;
+  onTimelineProjectChange?: (
+    project: TimelineProject
+  ) => void | Promise<void>;
   onCreateTimeline: () => Promise<void>;
 }
 
@@ -156,9 +172,30 @@ export function TimelineWorkspace({
 }: TimelineWorkspaceProps): React.ReactElement {
   const [library, setLibrary] = useState<Asset[]>([]);
   const [target, setTarget] = useState<TimelineAssetTarget>();
+  const [customSlot, setCustomSlot] = useState<{
+    trackId: "meme" | "video" | "sfx";
+    commentIndex: number;
+    start: number;
+  }>();
+  const [beepSlot, setBeepSlot] = useState<{ start: number }>();
+  const [customPick, setCustomPick] = useState<{
+    mode: "add" | "replace";
+    trackId: "meme" | "video" | "sfx";
+    commentIndex?: number;
+    start?: number;
+    clipId?: string;
+  }>();
   const [editingTitle, setEditingTitle] = useState<string>();
   const [replacing, setReplacing] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [editorMounted, setEditorMounted] = useState(false);
+  const [editorReady, setEditorReady] = useState(false);
+  const [editorSession, setEditorSession] = useState(projectId);
+  if (editorSession !== projectId) {
+    setEditorSession(projectId);
+    setEditorMounted(false);
+    setEditorReady(false);
+  }
   const [history, setHistory] = useState<TimelineHistory>(emptyTimelineHistory);
   const [selectedClipId, setSelectedClipId] = useState<string>();
   const [zoom, setZoom] = useState(64);
@@ -169,7 +206,9 @@ export function TimelineWorkspace({
     originY: number;
     originHeight: number;
   } | null>(null);
-  const [voicePeaks, setVoicePeaks] = useState<Record<string, number[]>>({});
+  const [waveformPeaks, setWaveformPeaks] = useState<Record<string, number[]>>(
+    {}
+  );
   const [formatOpen, setFormatOpen] = useState(false);
   const [sceneGap, setSceneGap] = useState(
     timelineProject?.settings.sceneGap ?? DEFAULT_AUTO_FORMAT.sceneGap
@@ -180,8 +219,14 @@ export function TimelineWorkspace({
   const [exportProgress, setExportProgress] =
     useState<ExportProgress>();
   const setError = useErrorToast();
-  const busy =
-    loading || replacing || exporting;
+  const hasTimeline = Boolean(timeline);
+  const warming = hasTimeline && !editorReady;
+  const busy = loading || replacing || exporting || warming;
+  const overlayLabel = timelineBusyLabel({
+    loading,
+    replacing,
+    warming
+  });
   const [draft, setDraft] = useState<TimelineProject | undefined>(
     timelineProject
   );
@@ -238,23 +283,26 @@ export function TimelineWorkspace({
     setDraft(timelineProject);
   }, [timelineProject]);
 
-  const voiceSignature = useMemo(() => {
+  const audioSignature = useMemo(() => {
     if (!editorProject) {
       return "";
     }
-    return editorProject.clips
-      .filter((clip) => clip.trackId === "voice")
-      .map((clip) => clip.file)
-      .join("\0");
+    return [
+      ...new Set(
+        editorProject.clips
+          .filter((clip) => isAudioTrack(clip.trackId) && clip.file)
+          .map((clip) => clip.file)
+      )
+    ].join("\0");
   }, [editorProject]);
 
   useEffect(() => {
-    if (!visible || !voiceSignature) {
+    if (!visible || !audioSignature || !editorMounted) {
       return;
     }
-    const voiceFiles = voiceSignature.split("\0").filter(Boolean);
+    const audioFiles = audioSignature.split("\0").filter(Boolean);
     void Promise.all(
-      voiceFiles.map(async (file) => {
+      audioFiles.map(async (file) => {
         const url = previewAssets[file];
         if (!url) {
           return [file, []] as const;
@@ -262,12 +310,12 @@ export function TimelineWorkspace({
         return [file, await computeWaveformPeaks(url)] as const;
       })
     ).then((entries) => {
-      setVoicePeaks(Object.fromEntries(entries));
+      setWaveformPeaks(Object.fromEntries(entries));
     });
-  }, [visible, voiceSignature, previewAssets]);
+  }, [visible, audioSignature, previewAssets, editorMounted]);
 
   useEffect(() => {
-    if (!visible) {
+    if (!visible || !editorMounted) {
       return;
     }
     void window.xamxixiu.listAssets().then(setLibrary).catch(() => {
@@ -278,11 +326,39 @@ export function TimelineWorkspace({
         setUserCombos([]);
       });
     }
-  }, [visible]);
+  }, [visible, editorMounted]);
 
+  useEffect(() => {
+    if (!visible || !hasTimeline || editorMounted) {
+      return;
+    }
+    return afterNextPaint(() => {
+      startTransition(() => {
+        setEditorMounted(true);
+      });
+    });
+  }, [visible, hasTimeline, editorMounted, projectId]);
+
+  useEffect(() => {
+    if (!editorMounted || editorReady) {
+      return;
+    }
+    return afterNextPaint(() => {
+      setEditorReady(true);
+    });
+  }, [editorMounted, editorReady]);
+
+  const customPickerTarget: TimelineAssetTarget | undefined = customPick
+    ? customPick.trackId === "sfx"
+      ? { kind: "sfx", commentIndex: customPick.commentIndex ?? 0 }
+      : customPick.trackId === "video"
+        ? { kind: "video", commentIndex: customPick.commentIndex ?? 0 }
+        : { kind: "meme", commentIndex: customPick.commentIndex ?? 0 }
+    : undefined;
+  const pickerTarget = customPickerTarget ?? target;
   const pickerAssets = useMemo(
-    () => (target ? assetsForTarget(library, target) : []),
-    [library, target]
+    () => (pickerTarget ? assetsForTarget(library, pickerTarget) : []),
+    [library, pickerTarget]
   );
 
   async function updateTopicIntro(update: {
@@ -387,11 +463,13 @@ export function TimelineWorkspace({
     setDraft(next);
   }
 
-  function writeTimeline(next: TimelineProject): void {
-    onTimelineProjectChange?.(next);
+  function writeTimeline(next: TimelineProject): Promise<void> {
+    const previewReady = Promise.resolve(
+      onTimelineProjectChange?.(next)
+    ).then(() => undefined);
     if (typeof window.xamxixiu.saveTimelineProject !== "function") {
       setError("Cần restart app để lưu timeline editor.");
-      return;
+      return previewReady;
     }
     saveQueueRef.current = saveQueueRef.current
       .then(async () => {
@@ -408,6 +486,7 @@ export function TimelineWorkspace({
             : "Không thể lưu timeline."
         );
       });
+    return previewReady;
   }
 
   function commitBurstIfAny(): void {
@@ -434,7 +513,7 @@ export function TimelineWorkspace({
   function persistEditor(
     next: TimelineProject,
     recordHistory = true
-  ): void {
+  ): Promise<void> {
     commitBurstIfAny();
     const previous = draftRef.current ?? timelineProject;
     if (
@@ -442,13 +521,57 @@ export function TimelineWorkspace({
       previous &&
       timelineProjectsEqual(previous, next)
     ) {
-      return;
+      return Promise.resolve();
     }
     if (recordHistory && previous) {
       setHistory((current) => pushHistory(current, previous));
     }
     applyDraft(next);
-    writeTimeline(next);
+    return writeTimeline(next);
+  }
+
+  async function commitCustomAsset(asset: Asset): Promise<void> {
+    const pick = customPick;
+    const current = draftRef.current ?? timelineProject;
+    setCustomPick(undefined);
+    setCustomSlot(undefined);
+    if (!pick || !current) {
+      return;
+    }
+    setReplacing(true);
+    try {
+      const keep = customKeepsSourceDuration({
+        origin: "custom",
+        trackId: pick.trackId,
+        file: asset.file
+      });
+      const duration = keep
+        ? await probeMediaDuration(assetMediaSrc(asset.id))
+        : undefined;
+      if (
+        pick.mode === "add" &&
+        pick.commentIndex !== undefined &&
+        pick.start !== undefined
+      ) {
+        await persistEditor(
+          addCustomOverlay(current, {
+            trackId: pick.trackId,
+            file: asset.file,
+            commentIndex: pick.commentIndex,
+            start: pick.start,
+            duration
+          })
+        );
+        return;
+      }
+      if (pick.mode === "replace" && pick.clipId) {
+        await persistEditor(
+          replaceCustomOverlayFile(current, pick.clipId, asset.file, duration)
+        );
+      }
+    } finally {
+      setReplacing(false);
+    }
   }
 
   function persistDraftBurst(next: TimelineProject): void {
@@ -476,7 +599,7 @@ export function TimelineWorkspace({
     if (selectedClipId === clip.id) {
       setSelectedClipId(undefined);
     }
-    if (clip.trackId === "beep") {
+    if (clip.trackId === "beep" || clip.origin === "custom") {
       const current = draftRef.current ?? timelineProject;
       if (!current) {
         return;
@@ -545,14 +668,15 @@ export function TimelineWorkspace({
     }
   }
 
-  async function addBeepAtPlayhead(): Promise<void> {
+  async function addBeepAt(start: number): Promise<void> {
+    setBeepSlot(undefined);
     setReplacing(true);
     setError(undefined);
     try {
       const previous = draftRef.current ?? timelineProject;
       const project = await window.xamxixiu.addBeep({
         projectId,
-        start: preview.previewTime
+        start
       });
       if (previous) {
         setHistory((current) => pushHistory(current, previous));
@@ -609,10 +733,10 @@ export function TimelineWorkspace({
   }
 
   useEffect(() => {
-    if (replacing || loading) {
+    if (replacing || loading || warming) {
       preview.setPreviewPlaying(false);
     }
-  }, [replacing, loading]);
+  }, [replacing, loading, warming]);
 
   useEffect(() => {
     if (!visible) {
@@ -629,13 +753,28 @@ export function TimelineWorkspace({
       }
       if (action === "undo") {
         void undoEdit();
-      } else {
-        void redoEdit();
+        return;
       }
+      if (action === "redo") {
+        void redoEdit();
+        return;
+      }
+      if (action !== "delete") {
+        return;
+      }
+      const current = draftRef.current ?? timelineProject;
+      if (!current || !selectedClipId) {
+        return;
+      }
+      const clip = findTrackClip(current, selectedClipId);
+      if (!clip || !clipCanRemove(clip)) {
+        return;
+      }
+      removeTrackClip(clip);
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [visible, busy, projectId, history, timelineProject]);
+  }, [visible, busy, projectId, history, timelineProject, selectedClipId]);
 
   function movePaneResize(event: PointerEvent): void {
     const current = paneResize.current;
@@ -758,14 +897,6 @@ export function TimelineWorkspace({
         <Button
           variant="secondary"
           size="sm"
-          disabled={busy || !editorProject}
-          onClick={() => void addBeepAtPlayhead()}
-        >
-          Thêm beep
-        </Button>
-        <Button
-          variant="secondary"
-          size="sm"
           disabled={busy}
           onClick={() => void onCreateTimeline()}
         >
@@ -789,7 +920,7 @@ export function TimelineWorkspace({
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      {replacing || loading ? (
+      {overlayLabel ? (
         <div
           className="absolute inset-0 z-20 flex items-center justify-center bg-app/70"
           aria-busy="true"
@@ -797,7 +928,7 @@ export function TimelineWorkspace({
         >
           <div className="flex items-center gap-2 rounded-lg border border-line bg-panel px-3 py-2 text-[13px] text-ink">
             <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-ink-3 border-t-accent" />
-            {loading ? "Đang tạo timeline..." : "Đang cập nhật timeline..."}
+            {overlayLabel}
           </div>
         </div>
       ) : null}
@@ -825,7 +956,7 @@ export function TimelineWorkspace({
         </div>
       ) : null}
 
-      {timeline ? (
+      {timeline && editorMounted ? (
         <div
           ref={layoutRef}
           className="flex min-h-0 flex-1 flex-col gap-2 p-2"
@@ -835,6 +966,8 @@ export function TimelineWorkspace({
               project={editorProject}
               assets={previewAssets}
               currentTime={preview.previewTime}
+              timeRef={preview.previewTimeRef}
+              subscribeTime={preview.subscribePreview}
               playing={preview.previewPlaying}
               selectedClipId={selectedClipId}
               captureStyle={captureStyle}
@@ -899,6 +1032,46 @@ export function TimelineWorkspace({
                   </Button>
                 </div>
               )}
+              {customSlot && !selectedClipId ? (
+                <div
+                  data-keep-selection=""
+                  className="rounded-lg border border-line bg-panel p-2.5"
+                >
+                  <p className="text-[12px] font-medium text-ink">Custom overlay</p>
+                  <Button
+                    size="sm"
+                    className="mt-2"
+                    disabled={busy}
+                    onClick={() => {
+                      setTarget(undefined);
+                      setCustomPick({
+                        mode: "add",
+                        trackId: customSlot.trackId,
+                        commentIndex: customSlot.commentIndex,
+                        start: customSlot.start
+                      });
+                    }}
+                  >
+                    {customAddLabel(customSlot.trackId)}
+                  </Button>
+                </div>
+              ) : null}
+              {beepSlot && !selectedClipId ? (
+                <div
+                  data-keep-selection=""
+                  className="rounded-lg border border-line bg-panel p-2.5"
+                >
+                  <p className="text-[12px] font-medium text-ink">Beep</p>
+                  <Button
+                    size="sm"
+                    className="mt-2"
+                    disabled={busy}
+                    onClick={() => void addBeepAt(beepSlot.start)}
+                  >
+                    Thêm beep
+                  </Button>
+                </div>
+              ) : null}
               {selectedClipId && editorProject ? (
                 <ClipFadePanel
                   project={editorProject}
@@ -910,8 +1083,29 @@ export function TimelineWorkspace({
                   onChange={(next) => persistEditor(next)}
                   onDraftChange={persistDraftBurst}
                   onFlushDraft={commitBurstIfAny}
+                  onChooseCustom={(clip) => {
+                    if (
+                      clip.trackId !== "meme" &&
+                      clip.trackId !== "video" &&
+                      clip.trackId !== "sfx"
+                    ) {
+                      return;
+                    }
+                    setTarget(undefined);
+                    setCustomSlot(undefined);
+                    setBeepSlot(undefined);
+                    setCustomPick({
+                      mode: "replace",
+                      trackId: clip.trackId,
+                      clipId: clip.id,
+                      commentIndex: clip.commentIndex ?? undefined
+                    });
+                  }}
                   onChoose={(clipTarget) => {
                     if (clipTarget.kind !== "topic-title") {
+                      setCustomSlot(undefined);
+                      setBeepSlot(undefined);
+                      setCustomPick(undefined);
                       setTarget(clipTarget);
                       return;
                     }
@@ -956,16 +1150,50 @@ export function TimelineWorkspace({
                 timeline={timeline}
                 timelineProject={editorProject}
                 previewTime={preview.previewTime}
+                previewTimeRef={preview.previewTimeRef}
+                subscribePreview={preview.subscribePreview}
                 pixelsPerSecond={zoom}
                 selectedClipId={selectedClipId}
-                voicePeaks={voicePeaks}
+                waveformPeaks={waveformPeaks}
                 disabled={busy}
                 onSeek={(time) => {
                   preview.setPreviewPlaying(false);
                   preview.setPreviewTime(time);
                 }}
                 onRemoveClip={removeTrackClip}
-                onSelectClip={setSelectedClipId}
+                onSelectClip={(clipId) => {
+                  setSelectedClipId(clipId);
+                  if (clipId) {
+                    setCustomSlot(undefined);
+                    setBeepSlot(undefined);
+                  }
+                }}
+                customPending={Boolean(customSlot || beepSlot)}
+                onClearCustom={() => {
+                  setCustomSlot(undefined);
+                  setBeepSlot(undefined);
+                  setCustomPick((current) =>
+                    current?.mode === "add" ? undefined : current
+                  );
+                }}
+                onAddCustom={({ trackId, time, commentIndex }) => {
+                  setTarget(undefined);
+                  setCustomPick(undefined);
+                  setSelectedClipId(undefined);
+                  setBeepSlot(undefined);
+                  setCustomSlot({
+                    trackId,
+                    start: time,
+                    commentIndex
+                  });
+                }}
+                onAddBeep={(time) => {
+                  setTarget(undefined);
+                  setCustomPick(undefined);
+                  setSelectedClipId(undefined);
+                  setCustomSlot(undefined);
+                  setBeepSlot({ start: time });
+                }}
                 onDragStart={() => {
                   draggingRef.current = true;
                   preview.setPreviewPlaying(false);
@@ -1002,19 +1230,12 @@ export function TimelineWorkspace({
                   }
                   persistEditor(next, false);
                 }}
-              /* onToggleLock={(clipId) => {
-                if (!editorProject) {
-                  return;
-                }
-                const clip = editorProject.clips.find((item) => item.id === clipId);
-                persistEditor(
-                  setClipLocked(editorProject, clipId, !clip?.locked)
-                );
-              }} */
               />
             </div>
           </div>
         </div>
+      ) : timeline ? (
+        <div className="min-h-0 flex-1" />
       ) : (
         <div className="flex min-h-0 flex-1 flex-col gap-0.5 p-2">
           <div className="overflow-hidden rounded-lg border border-line">
@@ -1085,26 +1306,36 @@ export function TimelineWorkspace({
       </Dialog>
 
       <AssetPickerDialog
-        open={Boolean(target)}
-        title={target ? pickerTitle(target) : ""}
+        open={Boolean(pickerTarget)}
+        title={pickerTarget ? pickerTitle(pickerTarget) : ""}
         assets={pickerAssets}
         selectedId={
-          target
-            ? selectedAssetId(target, analysis, reactions, {
-              clips: (draftRef.current ?? timelineProject)?.clips,
-              assets: pickerAssets
-            })
-            : undefined
+          customPick
+            ? undefined
+            : target
+              ? selectedAssetId(target, analysis, reactions, {
+                clips: (draftRef.current ?? timelineProject)?.clips,
+                assets: pickerAssets
+              })
+              : undefined
         }
-        onClose={() => setTarget(undefined)}
+        onClose={() => {
+          setTarget(undefined);
+          setCustomPick(undefined);
+        }}
         onSelect={(asset) => {
+          if (customPick) {
+            void commitCustomAsset(asset);
+            return;
+          }
           if (!target) {
             return;
           }
           void replaceAsset(target, asset.id);
         }}
         onRemove={
-          target &&
+          !customPick &&
+            target &&
             canRemoveTimelineAsset(target) &&
             selectedAssetId(target, analysis, reactions, {
               clips: (draftRef.current ?? timelineProject)?.clips,
@@ -1129,6 +1360,7 @@ function ClipFadePanel({
   onDraftChange,
   onFlushDraft,
   onChoose,
+  onChooseCustom,
   onRemove
   /* , onSplit */
 }: {
@@ -1142,6 +1374,7 @@ function ClipFadePanel({
   onDraftChange?: (project: TimelineProject) => void;
   onFlushDraft?: () => void;
   onChoose: (target: TimelineAssetTarget) => void;
+  onChooseCustom?: (clip: TimelineClip) => void;
   onRemove: (clip: TimelineTrackClip) => void;
   /* onSplit: () => void; */
 }): React.ReactElement | null {
@@ -1152,7 +1385,6 @@ function ClipFadePanel({
   if (!trackClip && !clip) {
     return null;
   }
-  const locked = Boolean(clip?.locked ?? trackClip?.locked);
   const pickerTarget = trackClip?.target;
   const canChoose = Boolean(
     pickerTarget && trackClip && clipHasAssetPickerTarget(trackClip)
@@ -1176,7 +1408,7 @@ function ClipFadePanel({
           <Button
             size="sm"
             className="mt-2"
-            disabled={disabled || locked}
+            disabled={disabled}
             onClick={() => onChoose(trackClip.target!)}
           >
             {clipChooseLabel(trackClip.target)}
@@ -1188,7 +1420,7 @@ function ClipFadePanel({
               <Button
                 key={target.kind}
                 size="sm"
-                disabled={disabled || locked}
+                disabled={disabled}
                 onClick={() => onChoose(target)}
               >
                 {reactionAddLabel(target)}
@@ -1209,6 +1441,7 @@ function ClipFadePanel({
   const clipImageEffect = commentImage
     ? resolveClipImageEffect(clip, imageEffect)
     : undefined;
+  const customOverlay = isCustomOverlay(clip);
   const custom = isCustomCombo(clip, userCombos);
   const selectedComboId = custom
     ? CUSTOM_COMBO_ID
@@ -1239,22 +1472,35 @@ function ClipFadePanel({
       className="rounded-lg border border-line bg-panel p-2.5"
     >
       <p className="text-[12px] font-medium text-ink">{clip.label}</p>
-      {canChoose || removable || addTargets.length > 0 ? (
+      {canChoose || customOverlay || removable || addTargets.length > 0 ? (
         <div className="mt-2 flex flex-wrap gap-1.5">
           {canChoose && pickerTarget ? (
             <Button
               size="sm"
-              disabled={disabled || locked}
+              disabled={disabled}
               onClick={() => onChoose(pickerTarget)}
             >
               {clipChooseLabel(pickerTarget)}
+            </Button>
+          ) : null}
+          {customOverlay && onChooseCustom ? (
+            <Button
+              size="sm"
+              disabled={disabled}
+              onClick={() => onChooseCustom(clip)}
+            >
+              {clip.trackId === "sfx"
+                ? "Chọn SFX"
+                : clip.trackId === "video"
+                  ? "Chọn video"
+                  : "Chọn meme"}
             </Button>
           ) : null}
           {addTargets.map((target) => (
             <Button
               key={target.kind}
               size="sm"
-              disabled={disabled || locked}
+              disabled={disabled}
               onClick={() => onChoose(target)}
             >
               {reactionAddLabel(target)}
@@ -1264,7 +1510,7 @@ function ClipFadePanel({
             <Button
               variant="danger"
               size="sm"
-              disabled={disabled || locked}
+              disabled={disabled}
               onClick={() => onRemove(trackClip)}
             >
               Gỡ
@@ -1278,7 +1524,7 @@ function ClipFadePanel({
           <select
             id="clip-image-entrance"
             className="mt-1 w-full rounded-md border border-line bg-app px-2 py-1"
-            disabled={disabled || clip.locked}
+            disabled={disabled}
             value={clipImageEffect.entrance}
             onChange={(event) =>
               onChange(
@@ -1302,7 +1548,7 @@ function ClipFadePanel({
           Effect
           <select
             className="mt-1 w-full rounded-md border border-line bg-app px-2 py-1"
-            disabled={disabled || clip.locked || videoMeme}
+            disabled={disabled || videoMeme}
             value={videoMeme ? "none" : selectedComboId}
             onChange={(event) => {
               const id = event.target.value;
@@ -1339,7 +1585,7 @@ function ClipFadePanel({
             min={0}
             step={0.05}
             value={clip.fadeIn}
-            disabled={disabled || clip.locked}
+            disabled={disabled}
             className="mt-1 w-full rounded-md border border-line bg-app px-2 py-1"
             onBlur={() => onFlushDraft?.()}
             onChange={(event) =>
@@ -1361,7 +1607,7 @@ function ClipFadePanel({
             min={0}
             step={0.05}
             value={clip.fadeOut}
-            disabled={disabled || clip.locked}
+            disabled={disabled}
             className="mt-1 w-full rounded-md border border-line bg-app px-2 py-1"
             onBlur={() => onFlushDraft?.()}
             onChange={(event) =>
@@ -1386,7 +1632,7 @@ function ClipFadePanel({
               max={IMAGE_EFFECT_LIMITS.duration.max}
               step={0.01}
               value={clipImageEffect.duration}
-              disabled={disabled || clip.locked}
+              disabled={disabled}
               className="mt-1 w-full rounded-md border border-line bg-app px-2 py-1"
               onBlur={() => onFlushDraft?.()}
               onChange={(event) =>
@@ -1408,7 +1654,7 @@ function ClipFadePanel({
               min={0}
               step={0.05}
               value={clipFlyUpDuration(clip)}
-              disabled={disabled || clip.locked}
+              disabled={disabled}
               className="mt-1 w-full rounded-md border border-line bg-app px-2 py-1"
               onBlur={() => onFlushDraft?.()}
               onChange={(event) =>
@@ -1433,7 +1679,7 @@ function ClipFadePanel({
                 max={1}
                 step={0.05}
                 value={positionX}
-                disabled={disabled || clip.locked}
+                disabled={disabled}
                 className="mt-1 w-full rounded-md border border-line bg-app px-2 py-1"
                 onBlur={() => onFlushDraft?.()}
                 onChange={(event) =>
@@ -1456,7 +1702,7 @@ function ClipFadePanel({
                 max={1}
                 step={0.05}
                 value={positionY}
-                disabled={disabled || clip.locked}
+                disabled={disabled}
                 className="mt-1 w-full rounded-md border border-line bg-app px-2 py-1"
                 onBlur={() => onFlushDraft?.()}
                 onChange={(event) =>
@@ -1483,7 +1729,7 @@ function ClipFadePanel({
                 max={1.2}
                 step={0.05}
                 value={clip.scale ?? 1}
-                disabled={disabled || clip.locked}
+                disabled={disabled}
                 className="mt-1 w-full rounded-md border border-line bg-app px-2 py-1"
                 onBlur={() => onFlushDraft?.()}
                 onChange={(event) =>
@@ -1500,7 +1746,7 @@ function ClipFadePanel({
                 min={0}
                 step={0.05}
                 value={clip.sfxOffset ?? 0}
-                disabled={disabled || clip.locked}
+                disabled={disabled}
                 className="mt-1 w-full rounded-md border border-line bg-app px-2 py-1"
                 onBlur={() => onFlushDraft?.()}
                 onChange={(event) =>
@@ -1521,7 +1767,7 @@ function ClipFadePanel({
         <div className="mt-2 flex flex-wrap gap-1.5">
           <Button
             size="sm"
-            disabled={disabled || clip.locked || !namedCombo || !custom}
+            disabled={disabled || !namedCombo || !custom}
             onClick={() => {
               if (namedCombo) {
                 onChange(applyComboToProject(project, clipId, namedCombo));
@@ -1532,7 +1778,7 @@ function ClipFadePanel({
           </Button>
           <Button
             size="sm"
-            disabled={disabled || clip.locked}
+            disabled={disabled}
             onClick={() => onChange(clearComboOnProject(project, clipId))}
           >
             Gỡ effect
@@ -1542,7 +1788,7 @@ function ClipFadePanel({
             <input
               type="checkbox"
               checked={Boolean(clip.comboLocked)}
-              disabled={disabled || clip.locked}
+              disabled={disabled}
               onChange={(event) =>
                 onChange(
                   setClipComboLocked(project, clipId, event.target.checked)
@@ -1558,14 +1804,14 @@ function ClipFadePanel({
         <div className="mt-2 flex gap-1.5">
           <input
             value={comboName}
-            disabled={disabled || clip.locked}
+            disabled={disabled}
             placeholder="Tên effect"
             className="min-w-0 flex-1 rounded-md border border-line bg-app px-2 py-1 text-[11px]"
             onChange={(event) => setComboName(event.target.value)}
           />
           <Button
             size="sm"
-            disabled={disabled || clip.locked || !comboName.trim()}
+            disabled={disabled || !comboName.trim()}
             onClick={() => void saveCurrentCombo()}
           >
             Lưu
@@ -1576,7 +1822,7 @@ function ClipFadePanel({
       <Button
         size="sm"
         className="mt-2"
-        disabled={disabled || clip.locked}
+        disabled={disabled}
         onClick={onSplit}
       >
         Split tại playhead

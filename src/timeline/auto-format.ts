@@ -11,6 +11,14 @@ import {
   packTimelineScenes,
   type ScenePackComment
 } from "./scene-pack.js";
+import {
+  clampCustomOverlays,
+  CUSTOM_MIN_DURATION,
+  customKeepsSourceDuration,
+  isCustomOverlay,
+  placeCustomClip,
+  sceneWindowForClip
+} from "./custom-overlay.js";
 
 export function autoFormat(
   project: TimelineProject,
@@ -19,7 +27,7 @@ export function autoFormat(
 ): TimelineProject {
   const next = packTimelineScenes(project, settings.sceneGap ?? 0.1, comments);
   next.settings = { ...settings };
-  return next;
+  return clampCustomOverlays(next);
 }
 
 export function applyRipple(
@@ -33,7 +41,7 @@ export function applyRipple(
   }
   const next = cloneTimelineProject(project);
   for (const clip of next.clips) {
-    if (clip.id === exceptId || clip.locked) {
+    if (clip.id === exceptId) {
       continue;
     }
     if (clip.start >= fromTime - 0.0001) {
@@ -51,12 +59,12 @@ export function trimClip(
 ): TimelineProject {
   const next = cloneTimelineProject(project);
   const clip = next.clips.find((item) => item.id === clipId);
-  if (!clip || clip.locked) {
+  if (!clip) {
     return project;
   }
   const end = clip.start + clip.duration;
   if (edge === "in") {
-    const start = roundTime(Math.max(0, Math.min(nextTime, end - 0.05)));
+    const start = roundTime(Math.max(0, Math.min(nextTime, end - CUSTOM_MIN_DURATION)));
     const delta = start - clip.start;
     clip.trimIn = roundTime(Math.max(0, clip.trimIn + delta));
     clip.duration = roundTime(end - start);
@@ -65,9 +73,30 @@ export function trimClip(
       return applyRipple(next, end, -delta, clip.id);
     }
   } else {
-    const newEnd = roundTime(Math.max(clip.start + 0.05, nextTime));
-    const maxEnd = clip.start + Math.max(0.05, clip.sourceDuration - clip.trimIn);
+    const newEnd = roundTime(Math.max(clip.start + CUSTOM_MIN_DURATION, nextTime));
+    const maxEnd = clip.start + Math.max(CUSTOM_MIN_DURATION, clip.sourceDuration - clip.trimIn);
     clip.duration = roundTime(Math.min(newEnd, maxEnd) - clip.start);
+  }
+  if (isCustomOverlay(clip)) {
+    const window = sceneWindowForClip(next, clip);
+    if (!window) {
+      return project;
+    }
+    const clamped = placeCustomClip(
+      clip.start,
+      clip.duration,
+      window,
+      customKeepsSourceDuration(clip)
+    );
+    if (clamped.duration < CUSTOM_MIN_DURATION) {
+      return project;
+    }
+    if (edge === "in") {
+      const delta = clamped.start - clip.start;
+      clip.trimIn = roundTime(Math.max(0, clip.trimIn + delta));
+    }
+    clip.start = clamped.start;
+    clip.duration = clamped.duration;
   }
   return recomputeTotalDuration(next);
 }
@@ -79,10 +108,27 @@ export function moveClip(
 ): TimelineProject {
   const next = cloneTimelineProject(project);
   const clip = next.clips.find((item) => item.id === clipId);
-  if (!clip || clip.locked) {
+  if (!clip || !isCustomOverlay(clip)) {
     return project;
   }
-  clip.start = roundTime(Math.max(0, start));
+  const window = sceneWindowForClip(next, clip);
+  if (!window) {
+    return project;
+  }
+  const clamped = placeCustomClip(
+    start,
+    clip.duration,
+    window,
+    customKeepsSourceDuration(clip)
+  );
+  if (clamped.duration < CUSTOM_MIN_DURATION) {
+    return project;
+  }
+  if (clamped.start === clip.start && clamped.duration === clip.duration) {
+    return project;
+  }
+  clip.start = clamped.start;
+  clip.duration = clamped.duration;
   return recomputeTotalDuration(next);
 }
 
@@ -93,7 +139,7 @@ export function splitClip(
 ): TimelineProject {
   const next = cloneTimelineProject(project);
   const clip = next.clips.find((item) => item.id === clipId);
-  if (!clip || clip.locked) {
+  if (!clip) {
     return project;
   }
   const offset = at - clip.start;
@@ -119,26 +165,12 @@ export function removeClip(
   clipId: string
 ): TimelineProject {
   const clip = project.clips.find((item) => item.id === clipId);
-  if (!clip || clip.locked) {
+  if (!clip) {
     return project;
   }
   const next = cloneTimelineProject(project);
   next.clips = next.clips.filter((item) => item.id !== clipId);
   return recomputeTotalDuration(next);
-}
-
-export function setClipLocked(
-  project: TimelineProject,
-  clipId: string,
-  locked: boolean
-): TimelineProject {
-  const next = cloneTimelineProject(project);
-  const clip = next.clips.find((item) => item.id === clipId);
-  if (!clip) {
-    return project;
-  }
-  clip.locked = locked;
-  return next;
 }
 
 export function setClipFades(
@@ -149,7 +181,7 @@ export function setClipFades(
 ): TimelineProject {
   const next = cloneTimelineProject(project);
   const clip = next.clips.find((item) => item.id === clipId);
-  if (!clip || clip.locked) {
+  if (!clip) {
     return project;
   }
   clip.fadeIn = roundTime(Math.max(0, fadeIn));
@@ -164,7 +196,7 @@ export function setClipAnimationDuration(
 ): TimelineProject {
   const next = cloneTimelineProject(project);
   const clip = next.clips.find((item) => item.id === clipId);
-  if (!clip || clip.locked) {
+  if (!clip) {
     return project;
   }
   clip.animationDuration = roundTime(Math.max(0, duration));

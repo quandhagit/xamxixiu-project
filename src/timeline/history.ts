@@ -110,15 +110,26 @@ export function timelineHotkey(event: {
     | EventTarget
     | { tagName?: string; isContentEditable?: boolean }
     | null;
-}): "undo" | "redo" | undefined {
-  if (!event.ctrlKey || event.altKey || event.shiftKey) {
-    return undefined;
-  }
+}): "undo" | "redo" | "delete" | undefined {
   if (isEditableHotkeyTarget(event.target)) {
     return undefined;
   }
   const code = event.code ?? "";
   const key = (event.key ?? "").toLowerCase();
+  if (
+    !event.ctrlKey &&
+    !event.altKey &&
+    !event.shiftKey &&
+    (code === "Delete" ||
+      key === "delete" ||
+      code === "Backspace" ||
+      key === "backspace")
+  ) {
+    return "delete";
+  }
+  if (!event.ctrlKey || event.altKey || event.shiftKey) {
+    return undefined;
+  }
   if (code === "KeyZ" || key === "z") {
     return "undo";
   }

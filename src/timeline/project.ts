@@ -31,7 +31,6 @@ export interface TimelineClip {
   fadeIn: number;
   fadeOut: number;
   volume: number;
-  locked: boolean;
   label: string;
   kind: TimelineClipKind;
   commentIndex?: number | null;
@@ -44,6 +43,7 @@ export interface TimelineClip {
   comboId?: string;
   sfxOffset?: number;
   comboLocked?: boolean;
+  origin?: "custom";
 }
 
 export interface AutoFormatSettings {
@@ -53,7 +53,6 @@ export interface AutoFormatSettings {
   memeMaxDuration: number;
   fadeIn: number;
   fadeOut: number;
-  preserveLocked: boolean;
   rippleVoiceTrim: boolean;
 }
 
@@ -64,7 +63,6 @@ export const DEFAULT_AUTO_FORMAT: AutoFormatSettings = {
   memeMaxDuration: 4,
   fadeIn: 0,
   fadeOut: 0.3,
-  preserveLocked: true,
   rippleVoiceTrim: true
 };
 

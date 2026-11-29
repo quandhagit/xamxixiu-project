@@ -193,7 +193,7 @@ function commentPackWindow(
 function stretchThreadImages(members: TimelineClip[]): void {
   const end = sceneBounds(members).end;
   for (const clip of members) {
-    if (clip.locked || clip.trackId !== "images") {
+    if (clip.trackId !== "images") {
       continue;
     }
     clip.duration = roundTime(Math.max(0.05, end - clip.start));

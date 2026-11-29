@@ -7,6 +7,15 @@ const TRANSLATIONS: Array<
   [RegExp, (match: RegExpMatchArray) => string]
 > = [
   [
+    /^Could not find the reply comment$/,
+    () =>
+      "Không tìm thấy comment trong trang. Hãy kiểm tra lại link."
+  ],
+  [
+    /^Could not extract the reply comment$/,
+    () => "Không đọc được nội dung comment."
+  ],
+  [
     /^Could not extract any Threads content$/,
     () => "Không đọc được nội dung từ Threads."
   ],

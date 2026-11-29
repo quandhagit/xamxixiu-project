@@ -421,7 +421,7 @@ export function preserveComboClips(
         item.commentIndex !== undefined &&
         item.commentIndex !== null
     );
-    if (!prior || !(prior.locked || shouldPreserveCombo(prior))) {
+    if (!prior || !shouldPreserveCombo(prior)) {
       return clip;
     }
     return copyComboBake(clip, prior);

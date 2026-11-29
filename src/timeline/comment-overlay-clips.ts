@@ -41,9 +41,9 @@ export function isBulkClearableOverlayClip(clip: {
   trackId: string;
   label: string;
   commentIndex?: number | null;
-  locked?: boolean;
+  origin?: string;
 }): boolean {
-  if (clip.locked) {
+  if (clip.origin === "custom") {
     return false;
   }
   if (clip.trackId === "beep") {

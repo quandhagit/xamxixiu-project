@@ -17,9 +17,13 @@ import type { SpeechTextDiff } from "../../../src/comments/clean-speech-text";
 import { CaptureComments } from "../capture/CaptureComments";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
+import { Input } from "../ui/Input";
 import { Panel } from "../ui/Panel";
+import { Tabs } from "../ui/Tabs";
 import { Textarea } from "../ui/Textarea";
 import { cn } from "../ui/cn";
+
+type AddCommentMode = "link" | "image";
 
 function isImageFile(file: File): boolean {
   if (isCommentImageMime(file.type) || file.type.startsWith("image/")) {
@@ -58,7 +62,8 @@ export function CaptureStep({
   onCurate,
   onTopicTextChange,
   onCommentsChange,
-  onAddComment,
+  onAddCommentImage,
+  onAddCommentUrl,
   onTopicTitleChange,
   onCleanText,
   onAcceptDiff,
@@ -85,7 +90,8 @@ export function CaptureStep({
     comments: ContentData["comments"],
     slots: number[]
   ) => void;
-  onAddComment: (bytes: Uint8Array, text: string) => void;
+  onAddCommentImage: (bytes: Uint8Array, text: string) => void;
+  onAddCommentUrl: (url: string) => void;
   onTopicTitleChange: (value: string) => void;
   onCleanText: () => void;
   onAcceptDiff: (index: number) => void;
@@ -97,8 +103,11 @@ export function CaptureStep({
   const titleInputRef = useRef<HTMLTextAreaElement>(null);
   const addFileRef = useRef<HTMLInputElement>(null);
   const addTextRef = useRef<HTMLTextAreaElement>(null);
+  const addLinkRef = useRef<HTMLInputElement>(null);
   const previewUrlRef = useRef<string | undefined>(undefined);
   const [addOpen, setAddOpen] = useState(false);
+  const [addMode, setAddMode] = useState<AddCommentMode>("link");
+  const [replyUrl, setReplyUrl] = useState("");
   const [addDragging, setAddDragging] = useState(false);
   const [addError, setAddError] = useState<string>();
   const [pendingBytes, setPendingBytes] = useState<Uint8Array>();
@@ -121,7 +130,18 @@ export function CaptureStep({
   }, []);
 
   useEffect(() => {
-    if (!addOpen) {
+    if (!addOpen || addMode !== "link") {
+      return;
+    }
+
+    const frame = window.requestAnimationFrame(() => {
+      addLinkRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [addOpen, addMode]);
+
+  useEffect(() => {
+    if (!addOpen || addMode !== "image") {
       return;
     }
 
@@ -154,7 +174,7 @@ export function CaptureStep({
 
     window.addEventListener("paste", handlePaste);
     return () => window.removeEventListener("paste", handlePaste);
-  }, [addOpen, addCommentLoading]);
+  }, [addOpen, addMode, addCommentLoading]);
 
   function revokePreview(): void {
     if (previewUrlRef.current) {
@@ -166,6 +186,8 @@ export function CaptureStep({
   function closeAddDialog(): void {
     revokePreview();
     setAddOpen(false);
+    setAddMode("link");
+    setReplyUrl("");
     setAddDragging(false);
     setAddError(undefined);
     setPendingBytes(undefined);
@@ -207,7 +229,18 @@ export function CaptureStep({
       return;
     }
 
-    onAddComment(pendingBytes, text);
+    onAddCommentImage(pendingBytes, text);
+    closeAddDialog();
+  }
+
+  function addFromUrl(): void {
+    const nextUrl = replyUrl.trim();
+
+    if (!nextUrl || addCommentLoading) {
+      return;
+    }
+
+    onAddCommentUrl(nextUrl);
     closeAddDialog();
   }
 
@@ -260,6 +293,8 @@ export function CaptureStep({
             size="sm"
             onClick={() => {
               setAddError(undefined);
+              setAddMode("link");
+              setReplyUrl("");
               setDraftComment("");
               setAddOpen(true);
             }}
@@ -288,11 +323,44 @@ export function CaptureStep({
             Thêm comment
           </h3>
           <p className="mt-0.5 text-[12px] text-ink-3">
-            Dán ảnh (Ctrl+V), thả file, hoặc chọn từ máy, rồi điền comment
-            và bấm Lưu.
+            {addMode === "link"
+              ? "Dán link reply Threads để capture thêm."
+              : "Dán ảnh (Ctrl+V), thả file, hoặc chọn từ máy, rồi điền comment và bấm Lưu."}
           </p>
         </div>
+        <div className="px-4 pt-3">
+          <Tabs
+            items={[
+              { id: "link", label: "Dán link" },
+              { id: "image", label: "Dán ảnh" }
+            ]}
+            value={addMode}
+            onChange={(mode) => {
+              setAddMode(mode);
+              setAddError(undefined);
+              if (mode === "link") {
+                window.requestAnimationFrame(() => {
+                  addLinkRef.current?.focus();
+                });
+              }
+            }}
+          />
+        </div>
         <div className="space-y-3 px-4 py-3">
+          {addMode === "link" ? (
+            <Input
+              ref={addLinkRef}
+              value={replyUrl}
+              onChange={(event) => setReplyUrl(event.target.value)}
+              placeholder="Dán link reply Threads"
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  addFromUrl();
+                }
+              }}
+            />
+          ) : null}
           <input
             ref={addFileRef}
             type="file"
@@ -310,7 +378,7 @@ export function CaptureStep({
               void stageImage(file);
             }}
           />
-          {previewUrl ? (
+          {addMode === "image" && previewUrl ? (
             <div
               onDragEnter={(event) => {
                 event.preventDefault();
@@ -343,7 +411,7 @@ export function CaptureStep({
                 className="max-h-[220px] max-w-full object-contain"
               />
             </div>
-          ) : (
+          ) : addMode === "image" ? (
             <div
               role="button"
               tabIndex={0}
@@ -401,8 +469,8 @@ export function CaptureStep({
                 Chọn từ máy
               </Button>
             </div>
-          )}
-          {previewUrl ? (
+          ) : null}
+          {addMode === "image" && previewUrl ? (
             <>
               <Textarea
                 ref={addTextRef}
@@ -439,19 +507,34 @@ export function CaptureStep({
           >
             Hủy
           </Button>
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            disabled={
-              addCommentLoading ||
-              !pendingBytes ||
-              draftComment.trim().length === 0
-            }
-            onClick={savePendingComment}
-          >
-            {addCommentLoading ? "Đang thêm..." : "Lưu"}
-          </Button>
+          {addMode === "link" ? (
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              disabled={
+                addCommentLoading ||
+                replyUrl.trim().length === 0
+              }
+              onClick={addFromUrl}
+            >
+              {addCommentLoading ? "Đang thêm..." : "Thêm"}
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              disabled={
+                addCommentLoading ||
+                !pendingBytes ||
+                draftComment.trim().length === 0
+              }
+              onClick={savePendingComment}
+            >
+              {addCommentLoading ? "Đang thêm..." : "Lưu"}
+            </Button>
+          )}
         </div>
       </Dialog>
 

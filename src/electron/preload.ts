@@ -5,6 +5,7 @@ import {
 
 import type {
   DesktopApi,
+  CaptureCommentPayload,
   ImportCommentImagePayload,
   ImportAssetsPayload,
   ReplaceTimelineAssetPayload,
@@ -35,6 +36,14 @@ const api: DesktopApi = {
   ) =>
     ipcRenderer.invoke(
       "capture:comment-image",
+      payload
+    ),
+
+  captureComment: (
+    payload: CaptureCommentPayload
+  ) =>
+    ipcRenderer.invoke(
+      "capture:comment",
       payload
     ),
 

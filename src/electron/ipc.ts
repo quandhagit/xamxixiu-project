@@ -8,6 +8,7 @@ import fs from "node:fs/promises";
 import type {
   AddBeepPayload,
   AutoFormatTimelinePayload,
+  CaptureCommentPayload,
   ImportCommentImagePayload,
   CleanCommentTextPayload,
   DesktopApi,
@@ -32,6 +33,7 @@ import {
 import { runAnalyze } from "../analyze.js";
 import { scanAssets } from "../assets/scanner.js";
 import {
+  captureComment,
   captureThread
 } from "../capture.js";
 import { importCommentImage } from "../comments/import-comment-image.js";
@@ -331,6 +333,107 @@ export function registerIpc(
         projectDir: directory,
         imageIndex: payload.imageIndex,
         bytes: Buffer.from(rawBytes)
+      });
+    }
+  );
+
+  ipcMain.handle(
+    "capture:comment",
+    async (
+      _event,
+      payload: CaptureCommentPayload
+    ) => {
+      if (
+        !payload ||
+        typeof payload.projectId !== "string" ||
+        typeof payload.url !== "string"
+      ) {
+        throw new Error(
+          "Invalid capture comment payload"
+        );
+      }
+
+      if (
+        !Number.isInteger(payload.imageIndex) ||
+        payload.imageIndex < 0
+      ) {
+        throw new Error(
+          "imageIndex must be an integer greater than or equal to 0"
+        );
+      }
+
+      if (!payload.url.trim()) {
+        throw new Error(
+          "Threads URL cannot be empty"
+        );
+      }
+
+      let parsedUrl: URL;
+
+      try {
+        parsedUrl = new URL(payload.url);
+      } catch {
+        throw new Error(
+          "Invalid Threads URL"
+        );
+      }
+
+      const allowedHosts = new Set([
+        "threads.net",
+        "www.threads.net",
+        "threads.com",
+        "www.threads.com"
+      ]);
+
+      if (!allowedHosts.has(
+        parsedUrl.hostname.toLowerCase()
+      )) {
+        throw new Error(
+          "URL must belong to Threads"
+        );
+      }
+
+      const directory =
+        store.getProjectDirectory(
+          payload.projectId
+        );
+
+      try {
+        const stat = await fs.stat(directory);
+
+        if (!stat.isDirectory()) {
+          throw new Error(
+            `Project could not be loaded: ${payload.projectId}`
+          );
+        }
+      } catch (error: unknown) {
+        if (
+          error instanceof Error &&
+          error.message.startsWith(
+            "Project could not be loaded:"
+          )
+        ) {
+          throw error;
+        }
+
+        throw new Error(
+          `Project could not be loaded: ${payload.projectId}`
+        );
+      }
+
+      const project =
+        await store.getProject(payload.projectId);
+      return captureComment({
+        projectDir: directory,
+        url: payload.url,
+        imageIndex: payload.imageIndex,
+        abbreviations: entriesToTable(
+          await loadAbbreviationEntries()
+        ),
+        viewport: parseCaptureViewport(
+          project?.content?.viewport ??
+            project?.thread?.viewport
+        )
       });
     }
   );

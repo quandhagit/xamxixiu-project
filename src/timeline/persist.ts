@@ -19,6 +19,29 @@ export function clipPreviewFiles(
   ].sort();
 }
 
+export function missingPreviewFiles(
+  current: Record<string, string>,
+  needed: string[]
+): string[] {
+  return needed.filter((source) => !current[source]);
+}
+
+export function mergePreviewAssetMap(
+  current: Record<string, string>,
+  needed: string[],
+  loaded: Array<readonly [string, string]>
+): Record<string, string> {
+  const incoming = Object.fromEntries(loaded);
+  const next: Record<string, string> = {};
+  for (const source of needed) {
+    const url = incoming[source] ?? current[source];
+    if (url) {
+      next[source] = url;
+    }
+  }
+  return next;
+}
+
 export function previewFilesChanged(
   previous: string[],
   next: string[]

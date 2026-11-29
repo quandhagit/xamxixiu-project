@@ -55,7 +55,6 @@ import {
   removeClip as removeEditorClip,
   setClipFades,
   setClipImageEffect,
-  setClipLocked,
   setClipPosition,
   setClipSfxOffset,
   splitClip,
@@ -76,13 +75,20 @@ import {
   comboStampNeeded,
   continueEditorBurst,
   flushEditorBurst,
+  mergePreviewAssetMap,
+  missingPreviewFiles,
   previewFilesChanged
 } from "../src/timeline/persist";
 import {
   compileTimelineProject,
   createSpikeTimelineProject
 } from "../src/hyperframes/compile";
-import { addBeepClip, removeClip } from "../src/timeline/beep";
+import {
+  addBeepClip,
+  createBeepWav,
+  DEFAULT_BEEP_DURATION,
+  removeClip
+} from "../src/timeline/beep";
 import {
   clipAnimationLabel,
   clipFlyUpProgress,
@@ -96,6 +102,15 @@ import {
   ZOOM_IN_FROM
 } from "../src/timeline/clip-motion";
 import { videoTimelineToProject } from "../src/timeline/from-video-timeline";
+import {
+  addCustomOverlay,
+  clampClipToSceneWindow,
+  customAddLabel,
+  customKeepsSourceDuration,
+  isCustomOverlay,
+  placeCustomClip,
+  sceneWindowAt
+} from "../src/timeline/custom-overlay";
 import {
   sequenceCommentVisualClips,
   sequenceMemeOverlays
@@ -239,7 +254,10 @@ import {
   targetFromProjectClip,
   TRACK_IDS,
   TRACK_LABELS,
+  TRACK_FOCUS_TINT,
   isEditorTimelineTrack,
+  isAudioTrack,
+  trackFocusTintClass,
   trackLaneHeight
 } from "../renderer/features/preview/timeline-tracks";
 import {
@@ -252,7 +270,8 @@ import {
 import {
   sampleWaveformPeaks,
   waveformBarCount,
-  waveformBarHeightPercent
+  waveformBarHeightPercent,
+  waveformBucketCount
 } from "../renderer/features/preview/waveform";
 import {
   isPreviewFullscreen,
@@ -307,6 +326,10 @@ import {
   playingIfActive,
   shouldAdvancePreviewClock
 } from "../renderer/features/preview/use-timeline-preview";
+import {
+  afterNextPaint,
+  timelineBusyLabel
+} from "../renderer/features/preview/timeline-ready";
 
 const testsDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.join(testsDir, "..");
@@ -587,6 +610,10 @@ describe("workflow chrome", () => {
       path.join(repoRoot, "renderer/features/preview/TimelineWorkspace.tsx"),
       "utf8"
     );
+    const ready = readFileSync(
+      path.join(repoRoot, "renderer/features/preview/timeline-ready.ts"),
+      "utf8"
+    );
     assert.match(workspace, /currentStep !== "TIMELINE"/);
     assert.match(
       timeline,
@@ -595,9 +622,13 @@ describe("workflow chrome", () => {
     assert.match(timeline, /cursor-ns-resize/);
     assert.match(timeline, /xamxixiu\.timelinePaneHeight/);
     assert.match(timeline, /data-keep-selection/);
-    assert.match(timeline, /replacing \|\| loading/);
-    assert.match(timeline, /Đang cập nhật timeline/);
+    assert.match(timeline, /overlayLabel/);
+    assert.match(ready, /Đang cập nhật timeline/);
+    assert.match(ready, /Đang mở timeline/);
     assert.match(timeline, /aria-busy="true"/);
+    assert.match(timeline, /afterNextPaint/);
+    assert.match(timeline, /startTransition/);
+    assert.match(timeline, /timeline && editorMounted/);
   });
 
   it("blocks leaving Capture without a topic title and saves capture on next", () => {
@@ -796,7 +827,7 @@ describe("capture viewport", () => {
     assert.match(createProject, /DEFAULT_CAPTURE_VIEWPORT/);
   });
 
-  it("adds extra comments from a pasted image instead of a Threads URL", () => {
+  it("adds extra comments from a Threads URL or a pasted image", () => {
     const captureStep = readFileSync(
       path.join(repoRoot, "renderer/features/workflow/CaptureStep.tsx"),
       "utf8"
@@ -816,6 +847,11 @@ describe("capture viewport", () => {
       path.join(repoRoot, "src/electron/ipc-types.ts"),
       "utf8"
     );
+    const capture = readFileSync(
+      path.join(repoRoot, "src/capture.ts"),
+      "utf8"
+    );
+    assert.match(captureStep, /Dán link reply Threads/);
     assert.match(captureStep, /Dán ảnh \(Ctrl\+V\)/);
     assert.match(captureStep, /type="file"/);
     assert.match(captureStep, /onDrop=\{handleDrop\}/);
@@ -824,12 +860,17 @@ describe("capture viewport", () => {
     assert.match(captureStep, /Nội dung comment/);
     assert.match(captureStep, /"Lưu"/);
     assert.match(captureStep, /savePendingComment/);
-    assert.doesNotMatch(captureStep, /Dán link reply Threads/);
+    assert.match(captureStep, /onAddCommentUrl/);
     assert.match(workspace, /importCommentImage\(/);
+    assert.match(workspace, /captureComment\(/);
     assert.match(ipc, /capture:comment-image/);
-    assert.doesNotMatch(ipc, /capture:comment"/);
+    assert.match(ipc, /"capture:comment"/);
     assert.match(types, /ImportCommentImagePayload/);
-    assert.doesNotMatch(types, /CaptureCommentPayload/);
+    assert.match(types, /CaptureCommentPayload/);
+    assert.doesNotMatch(
+      capture,
+      /Comment bạn vừa thêm đã có sẵn/
+    );
   });
 
   it("falls back to pressable cards when Column body is missing", () => {
@@ -1009,7 +1050,9 @@ describe("comment capture style", () => {
         border: 2,
         borderColor: "#112233",
         shadow: 9,
-        shadowColor: "#000000"
+        shadowColor: "#000000",
+        x: 0,
+        y: 0.5
       }),
       {
         borderRadius: "14.22px",
@@ -1023,7 +1066,9 @@ describe("comment capture style", () => {
         border: 2,
         borderColor: "#112233",
         shadow: 9,
-        shadowColor: "#000000"
+        shadowColor: "#000000",
+        x: 0,
+        y: 0.5
       }),
       "border-radius:14.22px;border:3.56px solid #112233;box-shadow:0 5.33px 16px #000000"
     );
@@ -1035,7 +1080,9 @@ describe("comment capture style", () => {
           border: 2,
           borderColor: "#112233",
           shadow: 9,
-          shadowColor: "#000000"
+          shadowColor: "#000000",
+          x: 0,
+          y: 0.5
         },
         0.25
       ),
@@ -1131,7 +1178,9 @@ describe("comment capture style", () => {
         border: 2,
         borderColor: "#112233",
         shadow: 9,
-        shadowColor: "#000000"
+        shadowColor: "#000000",
+        x: 0,
+        y: 0.5
       }
     });
     assert.match(html, /id="comment"[^>]*border-radius:14.22px/);
@@ -1281,7 +1330,6 @@ describe("topic title style", () => {
       fadeIn: 0,
       fadeOut: 0,
       volume: 1,
-      locked: false,
       label: "Hello title",
       kind: "title"
     });
@@ -1294,7 +1342,9 @@ describe("topic title style", () => {
         padding: 12,
         fontFamily: "Arial, sans-serif",
         fontSize: 40,
-        color: "#fedcba"
+        color: "#fedcba",
+        x: 0,
+        y: 0.2
       }
     });
     assert.match(html, /<div id="title-card"/);
@@ -1330,7 +1380,6 @@ describe("topic title style", () => {
       fadeIn: 0,
       fadeOut: 0,
       volume: 1,
-      locked: false,
       label: "Title",
       kind: "title",
       x: 0,
@@ -1460,7 +1509,6 @@ describe("topic title style", () => {
             fadeIn: 0,
             fadeOut: 0,
             volume: 1,
-            locked: false,
             label: "Title",
             kind: "title",
             x: 0.12,
@@ -1480,7 +1528,6 @@ describe("topic title style", () => {
             fadeIn: 0,
             fadeOut: 0,
             volume: 1,
-            locked: false,
             label: "Meme",
             kind: "image",
             commentIndex: 0,
@@ -1556,7 +1603,9 @@ describe("topic title style", () => {
       padding: 12,
       fontFamily: "Arial, sans-serif",
       fontSize: 40,
-      color: "#fedcba"
+      color: "#fedcba",
+      x: 0,
+      y: 0.2
     };
     const css = topicTitleCardStyle(titleStyle);
     const metrics = topicTitleCardMetrics("Hello title", titleStyle);
@@ -1583,7 +1632,9 @@ describe("topic title style", () => {
       border: 4,
       borderColor: "#112233",
       shadow: 9,
-      shadowColor: "#000000"
+      shadowColor: "#000000",
+      x: 0,
+      y: 0.5
     });
     assert.equal(captureCss.borderRadius, "14.22px");
     assert.equal(captureCss.border, "7.11px solid #112233");
@@ -1601,7 +1652,6 @@ describe("topic title style", () => {
       fadeIn: 0,
       fadeOut: 0,
       volume: 1,
-      locked: false,
       label: "Hello title",
       kind: "title"
     });
@@ -1611,7 +1661,9 @@ describe("topic title style", () => {
         border: 2,
         borderColor: "#112233",
         shadow: 9,
-        shadowColor: "#000000"
+        shadowColor: "#000000",
+        x: 0,
+        y: 0.5
       },
       titleStyle
     });
@@ -2317,7 +2369,7 @@ describe("watermark drift", () => {
     assert.equal(isEditorTimelineTrack("watermark"), false);
     assert.equal(isEditorTimelineTrack("voice"), true);
     assert.equal(
-      clipCanRemove({ trackId: "watermark", locked: true }),
+      clipCanRemove({ trackId: "watermark" }),
       false
     );
     assert.equal(project.clips.some((clip) => clip.trackId === "watermark"), false);
@@ -2357,15 +2409,46 @@ describe("timeline tracks", () => {
     assert.equal(waveformBarCount(64), 32);
     assert.equal(waveformBarCount(0), 0);
     assert.deepEqual(sampleWaveformPeaks([0.2, 1, 0.4, 0.8], 2), [1, 0.8]);
+    assert.equal(waveformBucketCount(1), 240);
+    assert.equal(waveformBucketCount(60), 1920);
+    assert.equal(waveformBucketCount(400), 8192);
     assert.equal(waveformBarHeightPercent(0), 14);
     assert.equal(waveformBarHeightPercent(1), 96);
+    assert.equal(isAudioTrack("voice"), true);
+    assert.equal(isAudioTrack("sfx"), true);
+    assert.equal(isAudioTrack("beep"), true);
+    assert.equal(isAudioTrack("music"), true);
+    assert.equal(isAudioTrack("meme"), false);
+    assert.equal(isAudioTrack("video"), false);
+    assert.equal(isAudioTrack("images"), false);
+    assert.equal(isAudioTrack("background"), false);
     const tracksSource = readFileSync(
       path.join(repoRoot, "renderer/features/preview/TimelineTracks.tsx"),
       "utf8"
     );
     assert.match(tracksSource, /waveformBarHeightPercent/);
     assert.match(tracksSource, /flex items-end justify-between/);
+    assert.match(tracksSource, /isAudioTrack\(track\.id\)/);
+    assert.match(tracksSource, /absolute left-1 top-0\.5/);
+    assert.match(tracksSource, /\{clip\.label\}/);
+    assert.match(tracksSource, /TRACK_PIPS\[track\.id\]/);
+    assert.match(tracksSource, /focusEmptyLane/);
+    assert.match(tracksSource, /data-track-focused/);
+    assert.match(tracksSource, /trackFocusTintClass/);
+    assert.match(tracksSource, /: "bg-sidebar"/);
+    assert.doesNotMatch(tracksSource, /bg-black\/20/);
+    assert.equal(trackFocusTintClass("meme", false), undefined);
+    assert.equal(trackFocusTintClass("meme", true), TRACK_FOCUS_TINT.meme);
+    assert.equal(trackFocusTintClass("beep", true), TRACK_FOCUS_TINT.beep);
+    assert.equal(TRACK_FOCUS_TINT.sfx.includes("/12"), true);
+    assert.match(tracksSource, /text-white drop-shadow/);
     assert.doesNotMatch(tracksSource, /peaks\.slice\(0, 24\)/);
+    const workspaceSource = readFileSync(
+      path.join(repoRoot, "renderer/features/preview/TimelineWorkspace.tsx"),
+      "utf8"
+    );
+    assert.match(workspaceSource, /isAudioTrack\(clip\.trackId\)/);
+    assert.match(workspaceSource, /waveformPeaks=\{waveformPeaks\}/);
   });
 
   it("classifies video files and clip labels", () => {
@@ -2427,16 +2510,48 @@ describe("timeline tracks", () => {
     );
     assert.equal(
       clipCanRemove({
-        trackId: "beep",
-        placeholder: false,
-        locked: true
+        trackId: "voice",
+        placeholder: false
       }),
       false
     );
     assert.equal(
       clipCanRemove({
-        trackId: "voice",
-        placeholder: false
+        trackId: "meme",
+        placeholder: false,
+        target: { kind: "meme", commentIndex: 0 }
+      }),
+      true
+    );
+    assert.equal(
+      clipCanRemove({
+        trackId: "video",
+        placeholder: false,
+        target: { kind: "video", commentIndex: 0 }
+      }),
+      true
+    );
+    assert.equal(
+      clipCanRemove({
+        trackId: "sfx",
+        placeholder: false,
+        target: { kind: "sfx", commentIndex: 0 }
+      }),
+      true
+    );
+    assert.equal(
+      clipCanRemove({
+        trackId: "meme",
+        placeholder: false,
+        origin: "custom"
+      }),
+      true
+    );
+    assert.equal(
+      clipCanRemove({
+        trackId: "background",
+        placeholder: false,
+        target: { kind: "background" }
       }),
       false
     );
@@ -2533,16 +2648,23 @@ describe("timeline tracks", () => {
     assert.equal(canMoveClipOnTimeline(meme!), false);
     assert.equal(canMoveClipOnTimeline(video!), false);
     assert.equal(canMoveClipOnTimeline(sfx!), false);
-    assert.equal(canMoveClipOnTimeline(background!), true);
+    assert.equal(canMoveClipOnTimeline(background!), false);
+    assert.equal(
+      canMoveClipOnTimeline({
+        trackId: "meme",
+        editable: true,
+        origin: "custom"
+      }),
+      true
+    );
 
     assert.equal(clipOpensAssetPicker(voice!), false);
     assert.equal(
       clipOpensAssetPicker({
         editable: true,
-        locked: true,
         target: { kind: "meme", commentIndex: 0 }
       }),
-      false
+      true
     );
     assert.deepEqual(
       targetFromProjectClip({
@@ -2556,7 +2678,6 @@ describe("timeline tracks", () => {
         fadeIn: 0,
         fadeOut: 0,
         volume: 1,
-        locked: false,
         label: "Video",
         kind: "video",
         commentIndex: 2
@@ -2656,8 +2777,7 @@ describe("timeline tracks", () => {
     );
     assert.equal(canMoveClipOnTimeline({
       trackId: "meme",
-      editable: true,
-      locked: false
+      editable: true
     }), false);
     const tracksSource = readFileSync(
       path.join(repoRoot, "renderer/features/preview/TimelineTracks.tsx"),
@@ -2975,6 +3095,87 @@ describe("timeline tracks", () => {
   });
 });
 
+describe("timeline surface warmup", () => {
+  it("labels create, update, and open overlays", () => {
+    assert.equal(
+      timelineBusyLabel({
+        loading: true,
+        replacing: true,
+        warming: true
+      }),
+      "Đang tạo timeline..."
+    );
+    assert.equal(
+      timelineBusyLabel({
+        loading: false,
+        replacing: true,
+        warming: true
+      }),
+      "Đang cập nhật timeline..."
+    );
+    assert.equal(
+      timelineBusyLabel({
+        loading: false,
+        replacing: false,
+        warming: true
+      }),
+      "Đang mở timeline..."
+    );
+    assert.equal(
+      timelineBusyLabel({
+        loading: false,
+        replacing: false,
+        warming: false
+      }),
+      undefined
+    );
+  });
+
+  it("runs work after two animation frames and can cancel", () => {
+    const frames: FrameRequestCallback[] = [];
+    const originalRaf = globalThis.requestAnimationFrame;
+    const originalCaf = globalThis.cancelAnimationFrame;
+    globalThis.requestAnimationFrame = ((callback: FrameRequestCallback) => {
+      frames.push(callback);
+      return frames.length;
+    }) as typeof requestAnimationFrame;
+    const cancelled: number[] = [];
+    globalThis.cancelAnimationFrame = ((id: number) => {
+      cancelled.push(id);
+    }) as typeof cancelAnimationFrame;
+    try {
+      let called = 0;
+      const stop = afterNextPaint(() => {
+        called += 1;
+      });
+      assert.equal(called, 0);
+      assert.equal(frames.length, 1);
+      frames[0](0);
+      assert.equal(called, 0);
+      assert.equal(frames.length, 2);
+      frames[1](0);
+      assert.equal(called, 1);
+      stop();
+      assert.deepEqual(cancelled, [1, 2]);
+    } finally {
+      globalThis.requestAnimationFrame = originalRaf;
+      globalThis.cancelAnimationFrame = originalCaf;
+    }
+  });
+
+  it("covers the editor until it has painted", () => {
+    const timeline = readFileSync(
+      path.join(repoRoot, "renderer/features/preview/TimelineWorkspace.tsx"),
+      "utf8"
+    );
+    assert.match(timeline, /warming = hasTimeline && !editorReady/);
+    assert.match(timeline, /busy = loading \|\| replacing \|\| exporting \|\| warming/);
+    assert.match(timeline, /replacing \|\| loading \|\| warming/);
+    assert.match(timeline, /!visible \|\| !hasTimeline \|\| editorMounted/);
+    assert.match(timeline, /timeline && editorMounted/);
+  });
+});
+
 describe("timeline preview chrome", () => {
   it("picks docked, native, and overlay stage modes", () => {
     assert.equal(
@@ -3062,8 +3263,8 @@ describe("timeline preview clock", () => {
     assert.ok(tracks.some((track) => track.key.startsWith("sfx-")));
   });
 
-  it("uses a tighter seek threshold while playing", () => {
-    assert.equal(previewSeekThreshold(true), 0.08);
+  it("seeks loosely while playing so small drift does not stutter", () => {
+    assert.equal(previewSeekThreshold(true), 0.3);
     assert.equal(previewSeekThreshold(false), 1 / 30);
   });
 
@@ -3759,7 +3960,6 @@ describe("builtin meme combos", () => {
       fadeIn: 0.08,
       fadeOut: 0,
       volume: 1,
-      locked: false,
       label: "Meme",
       kind: "image" as const,
       commentIndex: 0,
@@ -3981,14 +4181,13 @@ describe("clear comment overlays", () => {
       fadeIn: 0,
       fadeOut: 0,
       volume: 1,
-      locked: false,
       label: partial.id,
       kind: audio ? "audio" : "image",
       ...partial
     };
   }
 
-  it("drops unlocked comment meme, video, sfx, and beep but keeps locked and intro clips", () => {
+  it("drops comment meme, video, sfx, and beep but keeps intro clips", () => {
     const project = createEmptyTimelineProject();
     project.clips = [
       overlayClip({
@@ -4030,24 +4229,12 @@ describe("clear comment overlays", () => {
         commentIndex: 1,
         kind: "video"
       }),
-      overlayClip({
-        id: "meme-2",
-        trackId: "meme",
-        commentIndex: 2,
-        locked: true,
-        comboId: "shock"
-      }),
-      overlayClip({ id: "beep-free", trackId: "beep" }),
-      overlayClip({ id: "beep-locked", trackId: "beep", locked: true })
+      overlayClip({ id: "beep-free", trackId: "beep" })
     ];
 
     assert.equal(
       isBulkClearableOverlayClip(project.clips.find((clip) => clip.id === "meme-0")!),
       true
-    );
-    assert.equal(
-      isBulkClearableOverlayClip(project.clips.find((clip) => clip.id === "meme-2")!),
-      false
     );
     assert.equal(
       isBulkClearableOverlayClip(project.clips.find((clip) => clip.id === "beep-free")!),
@@ -4068,8 +4255,6 @@ describe("clear comment overlays", () => {
     const next = clearCommentMemesAndSfx(project);
     const ids = next.clips.map((clip) => clip.id).sort();
     assert.deepEqual(ids, [
-      "beep-locked",
-      "meme-2",
       "title-card",
       "topic-meme",
       "topic-open-sfx",
@@ -4144,7 +4329,7 @@ describe("clear comment overlays", () => {
     assert.equal(isCommentMemeOrSfxClip(project.clips.find((clip) => clip.id === "meme-0")!), true);
   });
 
-  it("clears unlocked post-topic overlays and keeps the intro topic meme", () => {
+  it("clears post-topic overlays and keeps the intro topic meme", () => {
     const project = createEmptyTimelineProject();
     project.clips = [
       overlayClip({
@@ -4212,6 +4397,38 @@ describe("timeline undo redo", () => {
     history: TimelineHistory;
     present: TimelineProject;
   };
+
+  function movableCustomProject(): TimelineProject {
+    const project = createSpikeTimelineProject();
+    for (const clip of project.clips) {
+      if (clip.trackId !== "background" && clip.trackId !== "music") {
+        clip.commentIndex = 0;
+      }
+    }
+    const image = project.clips.find((clip) => clip.id === "comment");
+    if (image) {
+      image.duration = 20;
+      image.sourceDuration = 20;
+    }
+    const background = project.clips.find((clip) => clip.id === "bg");
+    const music = project.clips.find((clip) => clip.id === "music");
+    if (background) {
+      background.duration = 20;
+      background.sourceDuration = 20;
+    }
+    if (music) {
+      music.duration = 20;
+      music.sourceDuration = 20;
+    }
+    const meme = project.clips.find((clip) => clip.id === "meme-b");
+    if (meme) {
+      meme.origin = "custom";
+      meme.start = 1;
+      meme.commentIndex = 0;
+    }
+    project.totalDuration = 20;
+    return project;
+  }
 
   function editorState(present = createSpikeTimelineProject()): EditorState {
     return { history: emptyTimelineHistory(), present };
@@ -4282,7 +4499,7 @@ describe("timeline undo redo", () => {
   });
 
   it("moves a clip then undoes and redoes the start time", () => {
-    const start = editorState();
+    const start = editorState(movableCustomProject());
     const original = start.present.clips.find((clip) => clip.id === "meme-b");
     assert.ok(original);
     let state = applyChange(
@@ -4306,7 +4523,7 @@ describe("timeline undo redo", () => {
   });
 
   it("undoes split then move as separate steps and redos both", () => {
-    const start = editorState();
+    const start = editorState(movableCustomProject());
     const original = start.present.clips.find((clip) => clip.id === "meme-b");
     assert.ok(original);
     const splitAt = original.start + 0.5;
@@ -4345,7 +4562,7 @@ describe("timeline undo redo", () => {
     );
   });
 
-  it("round-trips trim, remove, lock, fades, combo, beep, and auto-format", () => {
+  it("round-trips trim, remove, fades, combo, beep, and auto-format", () => {
     let state = editorState();
     const voice = state.present.clips.find((clip) => clip.id === "voice");
     assert.ok(voice);
@@ -4369,18 +4586,6 @@ describe("timeline undo redo", () => {
     assert.equal(state.present.clips.some((clip) => clip.id === "beep"), false);
     state = undo(state);
     assert.equal(state.present.clips.some((clip) => clip.id === "beep"), true);
-    state = redo(state);
-
-    state = applyChange(state, setClipLocked(state.present, "meme-a", true));
-    assert.equal(
-      state.present.clips.find((clip) => clip.id === "meme-a")?.locked,
-      true
-    );
-    state = undo(state);
-    assert.equal(
-      state.present.clips.find((clip) => clip.id === "meme-a")?.locked,
-      false
-    );
     state = redo(state);
 
     state = applyChange(state, setClipFades(state.present, "comment", 0.5, 0.4));
@@ -4465,8 +4670,8 @@ describe("timeline undo redo", () => {
 
   it("drops the redo stack when a new edit is pushed after undo", () => {
     let state = applyChange(
-      editorState(),
-      moveEditorClip(createSpikeTimelineProject(), "meme-b", 2)
+      editorState(movableCustomProject()),
+      moveEditorClip(movableCustomProject(), "meme-b", 2)
     );
     state = undo(state);
     assert.equal(state.history.future.length, 1);
@@ -4476,7 +4681,7 @@ describe("timeline undo redo", () => {
   });
 
   it("caps the past stack at 40 entries", () => {
-    let state = editorState();
+    let state = editorState(movableCustomProject());
     for (let index = 0; index < HISTORY_LIMIT + 1; index += 1) {
       state = applyChange(
         state,
@@ -4487,7 +4692,7 @@ describe("timeline undo redo", () => {
   });
 
   it("does not push a no-op split or an unchanged move", () => {
-    const start = editorState();
+    const start = editorState(movableCustomProject());
     const meme = start.present.clips.find((clip) => clip.id === "meme-b");
     assert.ok(meme);
     const afterEdgeSplit = applyChange(
@@ -4532,6 +4737,33 @@ describe("timeline undo redo", () => {
       }),
       undefined
     );
+    assert.equal(
+      timelineHotkey({ ctrlKey: false, code: "Delete" }),
+      "delete"
+    );
+    assert.equal(
+      timelineHotkey({ ctrlKey: false, code: "Backspace" }),
+      "delete"
+    );
+    assert.equal(
+      timelineHotkey({
+        ctrlKey: false,
+        code: "Delete",
+        target: { tagName: "INPUT" }
+      }),
+      undefined
+    );
+    assert.equal(
+      timelineHotkey({ ctrlKey: true, code: "Delete" }),
+      undefined
+    );
+    const workspace = readFileSync(
+      path.join(repoRoot, "renderer/features/preview/TimelineWorkspace.tsx"),
+      "utf8"
+    );
+    assert.match(workspace, /action !== "delete"/);
+    assert.match(workspace, /clipCanRemove\(clip\)/);
+    assert.match(workspace, /removeTrackClip\(clip\)/);
   });
 });
 
@@ -4544,6 +4776,12 @@ describe("timeline persist performance", () => {
     assert.equal(
       previewFilesChanged(files, [...files, "spike/extra.png"]),
       true
+    );
+    const current = { keep: "data:keep", drop: "data:drop" };
+    assert.deepEqual(missingPreviewFiles(current, ["keep", "new"]), ["new"]);
+    assert.deepEqual(
+      mergePreviewAssetMap(current, ["keep", "new"], [["new", "data:new"]]),
+      { keep: "data:keep", new: "data:new" }
     );
   });
 
@@ -4621,7 +4859,7 @@ describe("clip preview position", () => {
     assert.equal(clamped.y, -1);
   });
 
-  it("writes x/y for meme video and images and skips locked or audio clips", () => {
+  it("writes x/y for meme video and images and skips audio clips", () => {
     const project = createSpikeTimelineProject();
     const meme = setClipPosition(project, "meme-b", 0.25, -0.4);
     assert.equal(meme.clips.find((clip) => clip.id === "meme-b")?.x, 0.25);
@@ -4630,8 +4868,6 @@ describe("clip preview position", () => {
     assert.equal(video.clips.find((clip) => clip.id === "meme-a")?.x, -0.2);
     const image = setClipPosition(project, "comment", 0.1, 0.2);
     assert.equal(image.clips.find((clip) => clip.id === "comment")?.x, 0.1);
-    const locked = setClipLocked(project, "meme-b", true);
-    assert.equal(setClipPosition(locked, "meme-b", 1, 1), locked);
     assert.equal(setClipPosition(project, "voice", 0.5, 0.5), project);
     assert.equal(setClipPosition(project, "bg", 0.5, 0.5), project);
     assert.equal(canMoveClipOnPreview({ trackId: "meme", kind: "image" }), true);
@@ -4671,7 +4907,6 @@ function sceneClip(
     fadeIn: 0,
     fadeOut: 0,
     volume: 1,
-    locked: false,
     label: partial.id,
     kind: partial.kind ?? (partial.trackId === "voice" ? "audio" : "image"),
     file: `${partial.id}.bin`,
@@ -4722,6 +4957,219 @@ function twoCommentProject(): TimelineProject {
   ];
   return project;
 }
+
+describe("custom overlay", () => {
+  it("adds a custom clip inside a scene and refuses the gap", () => {
+    const project = twoCommentProject();
+    assert.equal(sceneWindowAt(project, 1)?.commentIndexes[0], 0);
+    assert.equal(sceneWindowAt(project, 4), undefined);
+    assert.equal(sceneWindowAt(project, 6)?.commentIndexes[0], 1);
+    const added = addCustomOverlay(project, {
+      trackId: "meme",
+      file: "folder/custom.png",
+      commentIndex: 0,
+      start: 1
+    });
+    const custom = added.clips.find((clip) => clip.origin === "custom");
+    assert.ok(custom);
+    assert.equal(custom.trackId, "meme");
+    assert.equal(custom.commentIndex, 0);
+    assert.equal(custom.file, "folder/custom.png");
+    assert.equal(isCustomOverlay(custom), true);
+    assert.equal(canMoveClipOnTimeline({
+      ...custom,
+      editable: true
+    }), true);
+    assert.equal(targetFromProjectClip(custom), undefined);
+    assert.equal(
+      clipCanRemove({ trackId: "meme", origin: "custom", placeholder: false }),
+      true
+    );
+    const inGap = addCustomOverlay(project, {
+      trackId: "meme",
+      file: "gap.png",
+      commentIndex: 99,
+      start: 4
+    });
+    assert.equal(inGap, project);
+  });
+
+  it("clamps custom move and trim to the scene content window", () => {
+    const window = { id: "c:0", start: 0, end: 3, kind: "comment" as const, commentIndexes: [0] };
+    assert.deepEqual(clampClipToSceneWindow(2.5, 1, window), {
+      start: 2,
+      duration: 1
+    });
+    assert.deepEqual(clampClipToSceneWindow(4, 1, window), {
+      start: 2,
+      duration: 1
+    });
+    assert.deepEqual(clampClipToSceneWindow(-1, 5, window), {
+      start: 0,
+      duration: 3
+    });
+    const project = addCustomOverlay(twoCommentProject(), {
+      trackId: "sfx",
+      file: "whoosh.mp3",
+      commentIndex: 0,
+      start: 1,
+      duration: 0.5
+    });
+    const custom = project.clips.find((clip) => clip.origin === "custom");
+    assert.ok(custom);
+    const moved = moveEditorClip(project, custom.id, 8);
+    const afterMove = moved.clips.find((clip) => clip.id === custom.id);
+    assert.ok(afterMove);
+    assert.ok(afterMove.start >= -0.0001);
+    assert.ok(afterMove.start < 3);
+    assert.equal(afterMove.duration, 0.5);
+    const unchanged = moveEditorClip(project, "voice-0", 9);
+    assert.equal(unchanged, project);
+  });
+
+  it("keeps custom overlays through rebuild and skips sequencing", () => {
+    const source = timeline();
+    const built = videoTimelineToProject(source);
+    const withCustom = addCustomOverlay(built, {
+      trackId: "video",
+      file: "react.mp4",
+      commentIndex: 0,
+      start: 2.2
+    });
+    const custom = withCustom.clips.find((clip) => clip.origin === "custom");
+    assert.ok(custom);
+    const originalStart = custom.start;
+    sequenceCommentVisualClips(withCustom.clips);
+    assert.equal(
+      withCustom.clips.find((clip) => clip.id === custom.id)?.start,
+      originalStart
+    );
+    const rebuilt = videoTimelineToProject(source, withCustom);
+    const kept = rebuilt.clips.find((clip) => clip.origin === "custom");
+    assert.ok(kept);
+    assert.equal(kept.file, "react.mp4");
+    assert.equal(kept.trackId, "video");
+    const stale = cloneTimelineProject(built);
+    stale.clips.push({
+      id: "custom-gone",
+      trackId: "meme",
+      start: 0,
+      duration: 1,
+      trimIn: 0,
+      sourceDuration: 1,
+      file: "gone.png",
+      fadeIn: 0,
+      fadeOut: 0,
+      volume: 1,
+      label: "gone.png",
+      kind: "image",
+      commentIndex: 9,
+      origin: "custom"
+    });
+    const dropped = videoTimelineToProject(source, stale);
+    assert.equal(
+      dropped.clips.some((clip) => clip.file === "gone.png"),
+      false
+    );
+    assert.equal(
+      isBulkClearableOverlayClip({
+        id: "custom-1",
+        trackId: "meme",
+        label: "custom.png",
+        origin: "custom"
+      }),
+      false
+    );
+    const tracksSource = readFileSync(
+      path.join(repoRoot, "renderer/features/preview/TimelineTracks.tsx"),
+      "utf8"
+    );
+    const workspace = readFileSync(
+      path.join(repoRoot, "renderer/features/preview/TimelineWorkspace.tsx"),
+      "utf8"
+    );
+    assert.match(tracksSource, /onAddCustom/);
+    assert.match(tracksSource, /onAddBeep/);
+    assert.match(tracksSource, /track\.id === "beep"/);
+    assert.match(workspace, /beepSlot/);
+    assert.match(workspace, /addBeepAt\(/);
+    assert.doesNotMatch(workspace, /addBeepAtPlayhead/);
+    assert.match(tracksSource, /const sceneWindow =/);
+    assert.doesNotMatch(
+      tracksSource,
+      /const window =\s*\n\s*timelineProject && projectClip/
+    );
+    assert.match(workspace, /origin === "custom"/);
+    assert.match(workspace, /customAddLabel/);
+    const workflow = readFileSync(
+      path.join(repoRoot, "renderer/features/workflow/WorkflowWorkspace.tsx"),
+      "utf8"
+    );
+    assert.match(workflow, /return loadPreviewAssets\(updated\)/);
+    assert.match(workflow, /mergePreviewAssetMap/);
+    assert.match(workspace, /probeMediaDuration/);
+    assert.match(workspace, /commitCustomAsset/);
+    assert.match(workspace, /setReplacing\(true\)/);
+    assert.equal(customKeepsSourceDuration({
+      origin: "custom",
+      trackId: "sfx",
+      file: "boom.mp3"
+    }), true);
+    assert.equal(customKeepsSourceDuration({
+      origin: "custom",
+      trackId: "video",
+      file: "clip.mp4"
+    }), true);
+    assert.equal(customKeepsSourceDuration({
+      origin: "custom",
+      trackId: "meme",
+      file: "meme.png"
+    }), false);
+    const fullSfx = addCustomOverlay(twoCommentProject(), {
+      trackId: "sfx",
+      file: "long.mp3",
+      commentIndex: 0,
+      start: 1,
+      duration: 2.4
+    });
+    const sfxClip = fullSfx.clips.find((clip) => clip.origin === "custom");
+    assert.equal(sfxClip?.duration, 2.4);
+    assert.equal(sfxClip?.sourceDuration, 2.4);
+    const scene = {
+      id: "c:0",
+      start: 0,
+      end: 3,
+      kind: "comment" as const,
+      commentIndexes: [0]
+    };
+    assert.deepEqual(placeCustomClip(2.8, 2.4, scene, true), {
+      start: 2.8,
+      duration: 2.4
+    });
+    assert.deepEqual(placeCustomClip(8, 2.4, scene, true), {
+      start: 2.95,
+      duration: 2.4
+    });
+    const player = readFileSync(
+      path.join(repoRoot, "renderer/features/preview/HyperframesPlayer.tsx"),
+      "utf8"
+    );
+    assert.match(player, /const src = assets\[clip\.file\]/);
+    assert.equal(customAddLabel("meme"), "Thêm custom meme");
+    assert.equal(customAddLabel("video"), "Thêm custom video");
+    assert.equal(customAddLabel("sfx"), "Thêm custom SFX");
+  });
+});
+
+describe("timeline beep", () => {
+  it("defaults to a longer beep the user can trim", () => {
+    assert.equal(DEFAULT_BEEP_DURATION, 0.4);
+    const samples = Math.floor(DEFAULT_BEEP_DURATION * 44100);
+    const wav = createBeepWav();
+    assert.equal(wav.readUInt32LE(40), samples * 2);
+    assert.equal(wav.length, 44 + samples * 2);
+  });
+});
 
 describe("scene auto format", () => {
   it("packs comment scenes with the requested gap and keeps voice offset", () => {

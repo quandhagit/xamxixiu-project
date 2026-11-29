@@ -84,6 +84,7 @@ export function sequenceCommentVisualClips(
     start: number;
     duration: number;
     sfxOffset?: number;
+    origin?: string;
   }>
 ): void {
   const visualGroups = new Map<
@@ -92,6 +93,9 @@ export function sequenceCommentVisualClips(
   >();
   const sfxGroups = new Map<number, Array<{ start: number; duration: number }>>();
   for (const clip of clips) {
+    if (clip.origin === "custom") {
+      continue;
+    }
     if (typeof clip.commentIndex !== "number") {
       continue;
     }

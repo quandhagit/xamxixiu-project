@@ -71,7 +71,9 @@ export function getPreviewScene(
 export function previewSeekThreshold(
   playing: boolean
 ): number {
-  return playing ? 0.08 : 1 / 30;
+  // Playback rides the media clock. Seeking on small drift flushes the
+  // decoder and shows up as stutter, so only correct a clear desync.
+  return playing ? 0.3 : 1 / 30;
 }
 
 export function previewTimeFromBar(

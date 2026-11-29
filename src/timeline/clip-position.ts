@@ -29,13 +29,8 @@ export function overlayRestTopPercent(y: number): number {
 export function canMoveClipOnPreview(clip: {
   trackId: string;
   kind?: string;
-  locked?: boolean;
 }): boolean {
-  return (
-    MOVE_TRACKS.has(clip.trackId) &&
-    clip.kind !== "audio" &&
-    !clip.locked
-  );
+  return MOVE_TRACKS.has(clip.trackId) && clip.kind !== "audio";
 }
 
 export function clipPositionFromPointer(input: {

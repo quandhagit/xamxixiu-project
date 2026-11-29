@@ -393,7 +393,6 @@ export function createSpikeTimelineProject(): TimelineProject {
       memeMaxDuration: 4,
       fadeIn: 0,
       fadeOut: 0.3,
-      preserveLocked: true,
       rippleVoiceTrim: true
     },
     clips: [
@@ -408,7 +407,6 @@ export function createSpikeTimelineProject(): TimelineProject {
         fadeIn: 0,
         fadeOut: 0,
         volume: 0,
-        locked: false,
         label: "Background",
         kind: "image"
       },
@@ -423,7 +421,6 @@ export function createSpikeTimelineProject(): TimelineProject {
         fadeIn: 0.2,
         fadeOut: 0.2,
         volume: 1,
-        locked: false,
         label: "Comment",
         kind: "image"
       },
@@ -438,7 +435,6 @@ export function createSpikeTimelineProject(): TimelineProject {
         fadeIn: 0,
         fadeOut: 0,
         volume: 1,
-        locked: false,
         label: "Voice",
         kind: "audio",
         muteUnderBeep: true
@@ -454,7 +450,6 @@ export function createSpikeTimelineProject(): TimelineProject {
         fadeIn: 0.01,
         fadeOut: 0.01,
         volume: 1,
-        locked: false,
         label: "Beep",
         kind: "audio"
       },
@@ -469,7 +464,6 @@ export function createSpikeTimelineProject(): TimelineProject {
         fadeIn: 0.3,
         fadeOut: 0.3,
         volume: 1,
-        locked: false,
         label: "Meme A",
         kind: "video"
       },
@@ -484,7 +478,6 @@ export function createSpikeTimelineProject(): TimelineProject {
         fadeIn: 0.3,
         fadeOut: 0.3,
         volume: 1,
-        locked: false,
         label: "Meme B",
         kind: "image"
       },
@@ -499,7 +492,6 @@ export function createSpikeTimelineProject(): TimelineProject {
         fadeIn: 0.4,
         fadeOut: 0.8,
         volume: 0.25,
-        locked: false,
         label: "Music",
         kind: "audio"
       }

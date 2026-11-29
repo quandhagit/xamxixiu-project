@@ -16,6 +16,7 @@ import type {
 import {
   TOPIC_POST_COMMENT_INDEX
 } from "../../../src/timeline/topic-constants";
+import { isCustomOverlay } from "../../../src/timeline/custom-overlay";
 
 export const PLACEHOLDER_DURATION = 1;
 
@@ -50,9 +51,10 @@ export interface TimelineTrackClip {
   file?: string;
   editable: boolean;
   placeholder: boolean;
-  locked?: boolean;
   fadeIn?: number;
   fadeOut?: number;
+  origin?: "custom";
+  commentIndex?: number | null;
   target?: TimelineAssetTarget;
 }
 
@@ -84,10 +86,17 @@ const VISUAL_TRACKS = new Set<TrackId>([
   "watermark"
 ]);
 
+export function isAudioTrack(id: string): boolean {
+  return (
+    (TRACK_IDS as readonly string[]).includes(id) &&
+    !VISUAL_TRACKS.has(id as TrackId)
+  );
+}
+
 const CLIP_COLOR_VISUAL =
   "border-l-[3px] border-slate-400/80 bg-slate-500/28 text-slate-50";
 const CLIP_COLOR_AUDIO =
-  "border-l-[3px] border-zinc-400/70 bg-zinc-500/20 text-zinc-100";
+  "border-l-[3px] border-zinc-400/70 bg-zinc-700/80 text-zinc-100";
 
 export const TRACK_COLORS: Record<TrackId, string> = Object.fromEntries(
   TRACK_IDS.map((id) => [
@@ -121,6 +130,26 @@ export const TRACK_TITLE_COLORS: Record<TrackId, string> = {
   beep: "text-rose-400",
   music: "text-violet-400"
 };
+
+export const TRACK_FOCUS_TINT: Record<TrackId, string> = {
+  background: "bg-slate-400/12",
+  images: "bg-stone-300/12",
+  "title-card": "bg-sky-400/12",
+  meme: "bg-teal-400/12",
+  video: "bg-indigo-400/12",
+  watermark: "bg-zinc-300/12",
+  voice: "bg-amber-400/12",
+  sfx: "bg-emerald-400/12",
+  beep: "bg-rose-400/12",
+  music: "bg-violet-400/12"
+};
+
+export function trackFocusTintClass(
+  id: TrackId,
+  focused: boolean
+): string | undefined {
+  return focused ? TRACK_FOCUS_TINT[id] : undefined;
+}
 
 export const TRACK_LANE_HEIGHT = 44;
 
@@ -360,13 +389,13 @@ export function isReactionOverlay(clip: { trackId: string }): boolean {
 export function canMoveClipOnTimeline(clip: {
   trackId: string;
   editable?: boolean;
-  locked?: boolean;
   placeholder?: boolean;
+  origin?: string;
 }): boolean {
-  if (!clip.editable || clip.locked || clip.placeholder) {
+  if (!clip.editable || clip.placeholder) {
     return false;
   }
-  return !isReactionOverlay(clip);
+  return isCustomOverlay(clip);
 }
 
 function reactionTargetsForIndex(
@@ -410,6 +439,9 @@ export function reactionAddLabel(
 export function targetFromProjectClip(
   clip: TimelineClip
 ): TimelineAssetTarget | undefined {
+  if (isCustomOverlay(clip)) {
+    return undefined;
+  }
   if (clip.trackId === "background") {
     return { kind: "background" };
   }
@@ -477,14 +509,14 @@ export function clipPointerIntent(
 export function clipCanRemove(clip: {
   trackId: string;
   placeholder?: boolean;
-  locked?: boolean;
+  origin?: string;
   target?: TimelineAssetTarget;
 }): boolean {
   if (clip.placeholder || clip.trackId === "watermark") {
     return false;
   }
-  if (clip.trackId === "beep") {
-    return !clip.locked;
+  if (isCustomOverlay(clip) || clip.trackId === "beep") {
+    return true;
   }
   return Boolean(clip.target && canRemoveTimelineAsset(clip.target));
 }
@@ -528,10 +560,9 @@ export function clipChooseLabel(target: TimelineAssetTarget): string {
 
 export function clipOpensAssetPicker(clip: {
   editable: boolean;
-  locked?: boolean;
   target?: TimelineAssetTarget;
 }): boolean {
-  if (!clip.editable || clip.locked) {
+  if (!clip.editable) {
     return false;
   }
   return clipHasAssetPickerTarget(clip);
@@ -556,16 +587,14 @@ function toProjectTrackClip(clip: TimelineClip): TimelineTrackClip {
     trackId: clip.trackId as TrackId,
     start: clip.start,
     duration: clip.duration,
-    label: withAnimationLabel(
-      clip.locked ? `🔒 ${clip.label}` : clip.label,
-      clip
-    ),
+    label: withAnimationLabel(clip.label, clip),
     file: clip.file,
-    editable: !clip.locked && clip.trackId !== "images",
+    editable: clip.trackId !== "images",
     placeholder: false,
-    locked: clip.locked,
     fadeIn: clip.fadeIn,
     fadeOut: clip.fadeOut,
+    origin: clip.origin,
+    commentIndex: clip.commentIndex,
     target: targetFromProjectClip(clip)
   };
 }

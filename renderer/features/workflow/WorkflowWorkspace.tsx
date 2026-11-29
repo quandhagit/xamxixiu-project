@@ -29,6 +29,8 @@ import {
   resolveTopicTitleVoiceEnabled
 } from "../../../src/timeline/topic-constants";
 import {
+  mergePreviewAssetMap,
+  missingPreviewFiles,
   previewFilesChanged
 } from "../../../src/timeline/persist";
 import type { TimelineProject } from "../../../src/timeline/project";
@@ -327,14 +329,16 @@ export function WorkflowWorkspace({
     );
     const uniqueSources = [...new Set(sources)];
     const current = previewAssetsRef.current;
-    if (
-      uniqueSources.every((source) => current[source]) &&
-      !previewFilesChanged(Object.keys(current), uniqueSources)
-    ) {
+    const missing = missingPreviewFiles(current, uniqueSources);
+    if (missing.length === 0) {
+      const merged = mergePreviewAssetMap(current, uniqueSources, []);
+      if (previewFilesChanged(Object.keys(current), Object.keys(merged))) {
+        setPreviewAssets(merged);
+      }
       return;
     }
     const entries = await Promise.all(
-      uniqueSources.map(async (source) => {
+      missing.map(async (source) => {
         try {
           const dataUrl =
             await window.xamxixiu.getPreviewAsset(
@@ -351,7 +355,9 @@ export function WorkflowWorkspace({
       })
     );
     setPreviewAssets(
-      Object.fromEntries(
+      mergePreviewAssetMap(
+        current,
+        uniqueSources,
         entries.filter(
           (entry): entry is readonly [string, string] =>
             entry !== null
@@ -716,7 +722,43 @@ export function WorkflowWorkspace({
     }
   }
 
-  async function addComment(
+  async function attachAddedComment(
+    projectId: string,
+    imageIndex: number,
+    comment: ContentData["comments"][number]
+  ): Promise<void> {
+    setDraftContent((current) => {
+      if (!current) {
+        return current;
+      }
+
+      return {
+        ...current,
+        comments: [
+          ...current.comments,
+          comment
+        ]
+      };
+    });
+    setImageSlots(
+      (slots) => [...slots, imageIndex]
+    );
+
+    const assetUrl =
+      await window.xamxixiu.getProjectAsset(
+        projectId,
+        `processed/comment-${String(
+          imageIndex + 1
+        ).padStart(2, "0")}.png`
+      );
+
+    setCaptureAssets((assets) => ({
+      ...assets,
+      [`comment-${imageIndex}`]: assetUrl
+    }));
+  }
+
+  async function addCommentFromImage(
     bytes: Uint8Array,
     text: string
   ): Promise<void> {
@@ -737,40 +779,42 @@ export function WorkflowWorkspace({
           imageIndex,
           bytes
         });
-      const nextComment = {
+      await attachAddedComment(projectId, imageIndex, {
         ...comment,
         text
-      };
-
-      setDraftContent((current) => {
-        if (!current) {
-          return current;
-        }
-
-        return {
-          ...current,
-          comments: [
-            ...current.comments,
-            nextComment
-          ]
-        };
       });
-      setImageSlots(
-        (slots) => [...slots, imageIndex]
+    } catch (reason: unknown) {
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : "Không thể thêm comment."
       );
+    } finally {
+      setAddCommentLoading(false);
+    }
+  }
 
-      const assetUrl =
-        await window.xamxixiu.getProjectAsset(
+  async function addCommentFromUrl(
+    replyUrl: string
+  ): Promise<void> {
+    if (!selectedProject || !draftContent) {
+      return;
+    }
+
+    const projectId = selectedProject.id;
+    const imageIndex = draftContent.comments.length;
+
+    setError(undefined);
+    setAddCommentLoading(true);
+
+    try {
+      const comment =
+        await window.xamxixiu.captureComment({
           projectId,
-          `processed/comment-${String(
-            imageIndex + 1
-          ).padStart(2, "0")}.png`
-        );
-
-      setCaptureAssets((assets) => ({
-        ...assets,
-        [`comment-${imageIndex}`]: assetUrl
-      }));
+          url: replyUrl,
+          imageIndex
+        });
+      await attachAddedComment(projectId, imageIndex, comment);
     } catch (reason: unknown) {
       setError(
         reason instanceof Error
@@ -1332,8 +1376,11 @@ export function WorkflowWorkspace({
                     });
                     setImageSlots(slots);
                   }}
-                  onAddComment={(bytes, text) => {
-                    void addComment(bytes, text);
+                  onAddCommentImage={(bytes, text) => {
+                    void addCommentFromImage(bytes, text);
+                  }}
+                  onAddCommentUrl={(commentUrl) => {
+                    void addCommentFromUrl(commentUrl);
                   }}
                   onTopicTitleChange={(value) => {
                     setDraftTopicTitle(value);
@@ -1426,11 +1473,17 @@ export function WorkflowWorkspace({
                         await loadPreviewAssets(project);
                       }}
                       onTimelineProjectChange={(next: TimelineProject) => {
-                        setSelectedProject((current) =>
-                          current
-                            ? { ...current, timelineProject: next }
-                            : current
-                        );
+                        const current = selectedProjectRef.current;
+                        if (!current) {
+                          return;
+                        }
+                        const updated = {
+                          ...current,
+                          timelineProject: next
+                        };
+                        selectedProjectRef.current = updated;
+                        setSelectedProject(updated);
+                        return loadPreviewAssets(updated);
                       }}
                       onCreateTimeline={createTimeline}
                     />

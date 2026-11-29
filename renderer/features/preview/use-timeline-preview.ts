@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -16,6 +17,8 @@ import {
 } from "./preview-timeline";
 import type { VideoTimeline } from "../../../src/types";
 
+const EMPTY_PREVIEW_ASSETS: Record<string, string> = {};
+
 interface UseTimelinePreviewOptions {
   timeline?: VideoTimeline;
   duration?: number;
@@ -28,8 +31,10 @@ export interface UseTimelinePreviewResult {
   previewPlaying: boolean;
   previewScene: PreviewSceneState | undefined;
   previewAudioTracks: PreviewAudioTrack[];
+  previewTimeRef: React.RefObject<number>;
   previewVideoRef: React.RefObject<HTMLVideoElement | null>;
   previewAudioRefs: React.MutableRefObject<PreviewAudioRefs>;
+  subscribePreview: (listener: PreviewClockListener) => () => void;
   setPreviewTime: (time: number) => void;
   setPreviewPlaying: (playing: boolean) => void;
   setPreviewScrubbing: (scrubbing: boolean) => void;
@@ -50,26 +55,43 @@ export function shouldAdvancePreviewClock(
   return playing && !scrubbing;
 }
 
+export type PreviewClockMode = "play" | "snap" | "hold";
+
+export type PreviewClockListener = (
+  time: number,
+  mode: PreviewClockMode
+) => void;
+
 export function useTimelinePreview({
   timeline,
   duration,
-  assets = {},
+  assets = EMPTY_PREVIEW_ASSETS,
   active = true
 }: UseTimelinePreviewOptions): UseTimelinePreviewResult {
-  const [previewTime, setPreviewTime] =
+  const [previewTime, setPreviewTimeState] =
     useState(0);
-  const [previewPlaying, setPreviewPlaying] =
+  const [previewPlaying, setPreviewPlayingState] =
     useState(false);
+  const previewTimeRef = useRef(0);
+  const playingRef = useRef(false);
   const scrubbingRef = useRef(false);
+  const scrubFrameRef = useRef(0);
+  const listenersRef = useRef(new Set<PreviewClockListener>());
   const previewVideoRef =
     useRef<HTMLVideoElement>(null);
   const previewAudioRefs =
     useRef<PreviewAudioRefs>({});
+  const timelineRef = useRef(timeline);
+  const assetsRef = useRef(assets);
   const totalDuration = duration ?? timeline?.totalDuration;
+  timelineRef.current = timeline;
+  assetsRef.current = assets;
   const previewAudioTracks = useMemo(
     () => (timeline ? getPreviewAudioTracks(timeline) : []),
     [timeline]
   );
+  const tracksRef = useRef(previewAudioTracks);
+  tracksRef.current = previewAudioTracks;
   const previewScene = useMemo(
     () =>
       timeline
@@ -78,23 +100,180 @@ export function useTimelinePreview({
     [timeline, previewTime]
   );
 
-  useEffect(() => {
-    setPreviewPlaying((playing) =>
-      playingIfActive(playing, active)
-    );
-  }, [active]);
-
-  useEffect(() => {
-    if (!totalDuration) {
-      setPreviewTime(0);
-      setPreviewPlaying(false);
+  const syncHookMedia = useCallback((
+    time: number,
+    playing: boolean,
+    tight: boolean
+  ): void => {
+    const currentTimeline = timelineRef.current;
+    if (!currentTimeline) {
       return;
     }
-    if (previewTime > totalDuration) {
-      setPreviewTime(0);
-      setPreviewPlaying(false);
+    const threshold = previewSeekThreshold(!tight && playing);
+    const video = previewVideoRef.current;
+    if (video) {
+      if (video.readyState >= 1 && video.duration > 0) {
+        const origin = currentTimeline.backgroundStart ?? 0;
+        const target = (origin + time) % video.duration;
+        if (Math.abs(video.currentTime - target) > threshold) {
+          video.currentTime = target;
+        }
+      }
+      if (playing) {
+        if (video.paused) {
+          void video.play().catch(() => undefined);
+        }
+      } else if (!video.paused) {
+        video.pause();
+      }
     }
-  }, [previewTime, totalDuration]);
+
+    const currentAssets = assetsRef.current;
+    for (const track of tracksRef.current) {
+      const audio = previewAudioRefs.current[track.key];
+      if (!audio || !currentAssets[track.file]) {
+        continue;
+      }
+      const audible =
+        time >= track.start &&
+        time < track.start + track.duration;
+      if (!audible) {
+        if (!audio.paused) {
+          audio.pause();
+        }
+        continue;
+      }
+      const target = time - track.start;
+      const syncAudio = (): void => {
+        if (audio.duration > 0 && target >= audio.duration) {
+          if (!audio.paused) {
+            audio.pause();
+          }
+          return;
+        }
+        if (
+          audio.duration > 0 &&
+          Math.abs(audio.currentTime - target) > threshold
+        ) {
+          audio.currentTime = target;
+        }
+        audio.volume = track.volume;
+        if (playing) {
+          if (audio.paused) {
+            void audio.play().catch(() => undefined);
+          }
+        } else if (!audio.paused) {
+          audio.pause();
+        }
+      };
+      if (audio.readyState >= 1) {
+        syncAudio();
+      } else if (!audio.dataset.previewWait) {
+        audio.dataset.previewWait = "1";
+        audio.addEventListener(
+          "loadedmetadata",
+          () => {
+            delete audio.dataset.previewWait;
+            syncHookMedia(
+              previewTimeRef.current,
+              shouldAdvancePreviewClock(
+                playingRef.current,
+                scrubbingRef.current
+              ),
+              true
+            );
+          },
+          { once: true }
+        );
+      }
+    }
+  }, []);
+
+  const notify = useCallback((time: number, mode: PreviewClockMode): void => {
+    syncHookMedia(time, mode !== "hold", mode !== "play");
+    for (const listener of listenersRef.current) {
+      listener(time, mode);
+    }
+  }, [syncHookMedia]);
+
+  const subscribePreview = useCallback((listener: PreviewClockListener) => {
+    listenersRef.current.add(listener);
+    return () => {
+      listenersRef.current.delete(listener);
+    };
+  }, []);
+
+  const setPreviewTime = useCallback((time: number): void => {
+    previewTimeRef.current = time;
+    if (scrubbingRef.current) {
+      if (scrubFrameRef.current) {
+        return;
+      }
+      scrubFrameRef.current = window.requestAnimationFrame(() => {
+        scrubFrameRef.current = 0;
+        if (!scrubbingRef.current) {
+          return;
+        }
+        notify(previewTimeRef.current, "hold");
+      });
+      return;
+    }
+    notify(time, playingRef.current ? "snap" : "hold");
+    setPreviewTimeState(time);
+  }, [notify]);
+
+  const setPreviewPlaying = useCallback((playing: boolean): void => {
+    playingRef.current = playing;
+    setPreviewPlayingState(playing);
+    if (!playing) {
+      setPreviewTimeState(previewTimeRef.current);
+      notify(previewTimeRef.current, "hold");
+    }
+  }, [notify]);
+
+  const setPreviewScrubbing = useCallback((scrubbing: boolean): void => {
+    const wasScrubbing = scrubbingRef.current;
+    scrubbingRef.current = scrubbing;
+    if (scrubFrameRef.current) {
+      window.cancelAnimationFrame(scrubFrameRef.current);
+      scrubFrameRef.current = 0;
+    }
+    if (wasScrubbing && !scrubbing) {
+      notify(
+        previewTimeRef.current,
+        playingRef.current ? "snap" : "hold"
+      );
+      setPreviewTimeState(previewTimeRef.current);
+    }
+  }, [notify]);
+
+  useEffect(() => {
+    return () => {
+      if (scrubFrameRef.current) {
+        window.cancelAnimationFrame(scrubFrameRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (active) {
+      return;
+    }
+    playingRef.current = false;
+    setPreviewPlayingState(false);
+    notify(previewTimeRef.current, "hold");
+  }, [active, notify]);
+
+  useEffect(() => {
+    if (totalDuration && previewTimeRef.current <= totalDuration) {
+      return;
+    }
+    previewTimeRef.current = 0;
+    playingRef.current = false;
+    setPreviewTimeState(0);
+    setPreviewPlayingState(false);
+    notify(0, "hold");
+  }, [notify, totalDuration]);
 
   useEffect(() => {
     if (!previewPlaying || !totalDuration) {
@@ -106,147 +285,72 @@ export function useTimelinePreview({
       const delta = (now - last) / 1000;
       last = now;
       if (
-        !shouldAdvancePreviewClock(previewPlaying, scrubbingRef.current)
+        !shouldAdvancePreviewClock(playingRef.current, scrubbingRef.current)
       ) {
         frame = window.requestAnimationFrame(tick);
         return;
       }
-      setPreviewTime((time) => {
-        if (time >= totalDuration) {
-          setPreviewPlaying(false);
-          return 0;
-        }
-        const next = time + delta;
-        if (next >= totalDuration) {
-          setPreviewPlaying(false);
-          return 0;
-        }
-        return next;
-      });
+      const next = previewTimeRef.current + delta;
+      if (next >= totalDuration) {
+        previewTimeRef.current = 0;
+        playingRef.current = false;
+        notify(0, "hold");
+        setPreviewTimeState(0);
+        setPreviewPlayingState(false);
+        return;
+      }
+      previewTimeRef.current = next;
+      notify(next, "play");
       frame = window.requestAnimationFrame(tick);
     };
     frame = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(frame);
-  }, [previewPlaying, totalDuration]);
+  }, [notify, previewPlaying, totalDuration]);
 
   useEffect(() => {
     if (!timeline) {
       return;
     }
-    const video = previewVideoRef.current;
-    if (!video) {
-      return;
-    }
-    if (video.readyState >= 1 && video.duration > 0) {
-      const origin = timeline?.backgroundStart ?? 0;
-      const target = (origin + previewTime) % video.duration;
-      if (
-        Math.abs(video.currentTime - target) >
-        previewSeekThreshold(previewPlaying)
-      ) {
-        video.currentTime = target;
-      }
-    }
-    if (previewPlaying) {
-      void video.play().catch(() => undefined);
-    } else {
-      video.pause();
-    }
-  }, [previewPlaying, previewTime, timeline]);
+    syncHookMedia(
+      previewTimeRef.current,
+      shouldAdvancePreviewClock(playingRef.current, scrubbingRef.current),
+      true
+    );
+  }, [assets, previewAudioTracks, previewPlaying, syncHookMedia, timeline]);
 
-  useEffect(() => {
-    if (!timeline) {
-      return;
-    }
-    const cleanups: Array<() => void> = [];
-
-    for (const track of previewAudioTracks) {
-      const audio = previewAudioRefs.current[track.key];
-      if (!audio || !assets[track.file]) {
-        continue;
-      }
-      const active =
-        previewTime >= track.start &&
-        previewTime < track.start + track.duration;
-      if (!active) {
-        audio.pause();
-        continue;
-      }
-
-      const syncAudio = (): void => {
-        const target = previewTime - track.start;
-        if (audio.duration > 0 && target >= audio.duration) {
-          audio.pause();
-          return;
-        }
-        if (
-          Math.abs(audio.currentTime - target) >
-          previewSeekThreshold(previewPlaying)
-        ) {
-          audio.currentTime = target;
-        }
-        audio.volume = track.volume;
-        if (previewPlaying) {
-          void audio.play().catch(() => undefined);
-        } else {
-          audio.pause();
-        }
-      };
-
-      if (audio.readyState >= 1) {
-        syncAudio();
-      } else {
-        audio.addEventListener(
-          "loadedmetadata",
-          syncAudio,
-          { once: true }
-        );
-        cleanups.push(() => {
-          audio.removeEventListener(
-            "loadedmetadata",
-            syncAudio
-          );
-        });
-      }
-    }
-
-    return () => {
-      cleanups.forEach((cleanup) => cleanup());
-    };
-  }, [assets, previewAudioTracks, previewPlaying, previewTime]);
-
-  function setPreviewScrubbing(scrubbing: boolean): void {
-    scrubbingRef.current = scrubbing;
-  }
-
-  function togglePreview(): void {
-    const nextPlaying = !previewPlaying;
-    setPreviewPlaying(nextPlaying);
-
+  const togglePreview = useCallback((): void => {
+    const nextPlaying = !playingRef.current;
+    playingRef.current = nextPlaying;
+    setPreviewPlayingState(nextPlaying);
     if (!nextPlaying) {
+      setPreviewTimeState(previewTimeRef.current);
+      notify(previewTimeRef.current, "hold");
       return;
     }
 
     // Start active audio directly from the button event so browser autoplay
     // policies treat the preview as user-initiated.
-    for (const track of previewAudioTracks) {
+    const currentAssets = assetsRef.current;
+    for (const track of tracksRef.current) {
       const audio = previewAudioRefs.current[track.key];
-      const active =
-        previewTime >= track.start &&
-        previewTime < track.start + track.duration;
-      if (audio && active && assets[track.file]) {
+      const audible =
+        previewTimeRef.current >= track.start &&
+        previewTimeRef.current < track.start + track.duration;
+      if (audio && audible && currentAssets[track.file]) {
         void audio.play().catch(() => undefined);
       }
     }
-  }
+  }, [notify]);
 
   return {
     previewTime,
     previewPlaying,
     previewScene,
     previewAudioTracks,
+    previewTimeRef,
     previewVideoRef,
     previewAudioRefs,
+    subscribePreview,
     setPreviewTime,
     setPreviewPlaying,
     setPreviewScrubbing,

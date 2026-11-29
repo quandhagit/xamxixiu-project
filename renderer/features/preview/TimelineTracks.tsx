@@ -16,12 +16,22 @@ import {
 import type { TimelineProject } from "../../../src/timeline/project";
 import type { VideoTimeline } from "../../../src/types";
 import {
+  commentIndexForWindow,
+  customKeepsSourceDuration,
+  isCustomOverlayTrack,
+  placeCustomClip,
+  sceneWindowAt,
+  sceneWindowForClip
+} from "../../../src/timeline/custom-overlay";
+import {
   TRACK_COLORS,
   TRACK_PIPS,
   TRACK_TITLE_COLORS,
+  trackFocusTintClass,
   TIMELINE_SELECTION_KEEP_SELECTOR,
   activeSceneBandId,
   canMoveClipOnTimeline,
+  isAudioTrack,
   clipBarWidth,
   clipCanRemove,
   clipPointerIntent,
@@ -39,6 +49,7 @@ import {
   waveformBarCount,
   waveformBarHeightPercent
 } from "./waveform";
+import type { PreviewClockListener } from "./use-timeline-preview";
 
 const LABEL_WIDTH = 108;
 const RULER_HEIGHT = 32;
@@ -64,16 +75,25 @@ interface TimelineTracksProps {
   timeline: VideoTimeline;
   timelineProject?: TimelineProject;
   previewTime: number;
+  previewTimeRef?: React.RefObject<number>;
+  subscribePreview?: (listener: PreviewClockListener) => () => void;
   disabled?: boolean;
   pixelsPerSecond?: number;
   selectedClipId?: string;
-  voicePeaks?: Record<string, number[]>;
+  waveformPeaks?: Record<string, number[]>;
   onSeek: (time: number) => void;
   onRemoveClip: (clip: TimelineTrackClip) => void;
   onMoveClip?: (clipId: string, start: number) => void;
   onTrimClip?: (clipId: string, edge: "in" | "out", time: number) => void;
   onSelectClip?: (clipId: string | undefined) => void;
-  onToggleLock?: (clipId: string) => void;
+  onAddCustom?: (next: {
+    trackId: "meme" | "video" | "sfx";
+    time: number;
+    commentIndex: number;
+  }) => void;
+  onAddBeep?: (time: number) => void;
+  onClearCustom?: () => void;
+  customPending?: boolean;
   onDragStart?: () => void;
   onDragEnd?: () => void;
   framed?: boolean;
@@ -91,6 +111,9 @@ interface DragState {
   lastX: number;
   snapTimes: number[];
   element: HTMLElement;
+  windowStart?: number;
+  windowEnd?: number;
+  keepSourceDuration?: boolean;
 }
 
 interface ClipContextMenu {
@@ -184,16 +207,21 @@ function TimelineTracksComponent({
   timeline,
   timelineProject,
   previewTime,
+  previewTimeRef,
+  subscribePreview,
   disabled,
   pixelsPerSecond = 64,
   selectedClipId,
-  voicePeaks,
+  waveformPeaks,
   onSeek,
   onRemoveClip,
   onMoveClip,
   onTrimClip,
   onSelectClip,
-  onToggleLock,
+  onAddCustom,
+  onAddBeep,
+  onClearCustom,
+  customPending = false,
   onDragStart,
   onDragEnd,
   framed = true
@@ -213,6 +241,7 @@ function TimelineTracksComponent({
     [timeline, timelineProject]
   );
   const [pinnedBandId, setPinnedBandId] = useState<string>();
+  const [focusedTrackId, setFocusedTrackId] = useState<TrackId>();
   const selectedClip = useMemo(() => {
     if (!selectedClipId) {
       return undefined;
@@ -245,7 +274,8 @@ function TimelineTracksComponent({
     onDragStart,
     onDragEnd,
     onSeek,
-    onSelectClip
+    onSelectClip,
+    onClearCustom
   });
   ppsRef.current = pixelsPerSecond;
   callbacksRef.current = {
@@ -254,7 +284,8 @@ function TimelineTracksComponent({
     onDragStart,
     onDragEnd,
     onSeek,
-    onSelectClip
+    onSelectClip,
+    onClearCustom
   };
 
   useEffect(() => {
@@ -285,7 +316,13 @@ function TimelineTracksComponent({
   }, [menu]);
 
   useEffect(() => {
-    if (!selectedClipId && !pinnedBandId) {
+    if (selectedClipId) {
+      setFocusedTrackId(undefined);
+    }
+  }, [selectedClipId]);
+
+  useEffect(() => {
+    if (!selectedClipId && !pinnedBandId && !customPending && !focusedTrackId) {
       return;
     }
     function onPointerDown(event: PointerEvent): void {
@@ -296,11 +333,13 @@ function TimelineTracksComponent({
         return;
       }
       setPinnedBandId(undefined);
+      setFocusedTrackId(undefined);
       callbacksRef.current.onSelectClip?.(undefined);
+      callbacksRef.current.onClearCustom?.();
     }
     window.addEventListener("pointerdown", onPointerDown);
     return () => window.removeEventListener("pointerdown", onPointerDown);
-  }, [selectedClipId, pinnedBandId]);
+  }, [selectedClipId, pinnedBandId, customPending, focusedTrackId]);
 
   const duration = Math.max(
     timelineProject?.totalDuration ?? timeline.totalDuration,
@@ -327,12 +366,31 @@ function TimelineTracksComponent({
     return { major, minor };
   }, [duration]);
 
-  if (playheadRef.current) {
-    playheadRef.current.style.left = `${previewTime * pixelsPerSecond}px`;
-  }
+  const playheadTime = previewTimeRef?.current ?? previewTime;
+
+  useEffect(() => {
+    if (!subscribePreview) {
+      return;
+    }
+    return subscribePreview((time) => {
+      const node = playheadRef.current;
+      if (!node) {
+        return;
+      }
+      node.style.left = `${time * ppsRef.current}px`;
+    });
+  }, [subscribePreview]);
 
   function clearFocus(): void {
     setPinnedBandId(undefined);
+    setFocusedTrackId(undefined);
+    onSelectClip?.(undefined);
+    onClearCustom?.();
+  }
+
+  function focusEmptyLane(trackId: TrackId): void {
+    setPinnedBandId(undefined);
+    setFocusedTrackId(trackId);
     onSelectClip?.(undefined);
   }
 
@@ -389,6 +447,25 @@ function TimelineTracksComponent({
         pps
       );
       current.liveDuration = Math.max(MIN_DURATION, end - current.originStart);
+    }
+    if (
+      current.windowStart !== undefined &&
+      current.windowEnd !== undefined
+    ) {
+      const clamped = placeCustomClip(
+        current.liveStart,
+        current.liveDuration,
+        {
+          id: "drag",
+          start: current.windowStart,
+          end: current.windowEnd,
+          kind: "comment",
+          commentIndexes: []
+        },
+        current.keepSourceDuration
+      );
+      current.liveStart = clamped.start;
+      current.liveDuration = Math.max(MIN_DURATION, clamped.duration);
     }
     paintClip(
       current.element,
@@ -507,6 +584,13 @@ function TimelineTracksComponent({
       finishDrag();
     }
     moved.current = false;
+    const projectClip = timelineProject?.clips.find(
+      (item) => item.id === next.clipId
+    );
+    const sceneWindow =
+      timelineProject && projectClip
+        ? sceneWindowForClip(timelineProject, projectClip)
+        : undefined;
     drag.current = {
       ...next,
       pointerId: event.pointerId,
@@ -515,7 +599,12 @@ function TimelineTracksComponent({
       liveDuration: next.originDuration,
       lastX: event.clientX,
       snapTimes: snapTimesFor(next.clipId),
-      element
+      element,
+      windowStart: sceneWindow?.start,
+      windowEnd: sceneWindow?.end,
+      keepSourceDuration: projectClip
+        ? customKeepsSourceDuration(projectClip)
+        : false
     };
     element.setPointerCapture(event.pointerId);
     window.addEventListener("pointermove", onWindowPointerMove, true);
@@ -548,14 +637,18 @@ function TimelineTracksComponent({
             >
               Tracks
             </div>
-            {tracks.map((track, index) => {
+            {tracks.map((track) => {
               const Icon = TRACK_ICONS[track.id];
+              const focused = focusedTrackId === track.id;
               return (
               <div
                 key={track.id}
+                data-track-focused={focused ? "" : undefined}
                 className={[
                   "flex items-center gap-1.5 border-b border-r border-line px-2 text-[11px] text-ink-2 last:border-b-0",
-                  index % 2 === 0 ? "bg-white/[0.03]" : "bg-black/20"
+                  focused
+                    ? trackFocusTintClass(track.id, true)
+                    : "bg-sidebar"
                 ].join(" ")}
                 style={{ width: LABEL_WIDTH, height: trackLaneHeight(track.id) }}
               >
@@ -654,23 +747,54 @@ function TimelineTracksComponent({
             </div>
             {tracks.map((track) => {
               const laneHeight = trackLaneHeight(track.id);
+              const focused = focusedTrackId === track.id;
               return (
               <div
                 key={track.id}
-                className="relative z-[2] border-b border-line/40 bg-transparent last:border-b-0"
+                data-keep-selection={
+                  isCustomOverlayTrack(track.id) || track.id === "beep"
+                    ? ""
+                    : undefined
+                }
+                data-track-focused={focused ? "" : undefined}
+                className={[
+                  "relative z-[2] border-b border-line/40 last:border-b-0",
+                  trackFocusTintClass(track.id, focused) ?? "bg-transparent"
+                ].join(" ")}
                 style={{ height: laneHeight }}
                 onClick={(event) => {
-                  clearFocus();
-                  onSeek(timeFromEvent(event));
+                  const time = timeFromEvent(event);
+                  onSeek(time);
+                  if (!disabled && timelineProject) {
+                    if (onAddBeep && track.id === "beep") {
+                      focusEmptyLane(track.id);
+                      onAddBeep(time);
+                      return;
+                    }
+                    if (onAddCustom && isCustomOverlayTrack(track.id)) {
+                      const window = sceneWindowAt(timelineProject, time);
+                      if (window) {
+                        focusEmptyLane(track.id);
+                        onAddCustom({
+                          trackId: track.id,
+                          time,
+                          commentIndex: commentIndexForWindow(window)
+                        });
+                        return;
+                      }
+                    }
+                  }
+                  focusEmptyLane(track.id);
+                  onClearCustom?.();
                 }}
               >
                 {track.clips.map((clip) => {
                   const peaks =
-                    track.id === "voice" && clip.file
-                      ? voicePeaks?.[clip.file]
+                    isAudioTrack(track.id) && clip.file
+                      ? waveformPeaks?.[clip.file]
                       : undefined;
                   const selected = selectedClipId === clip.id;
-                  const canTrim = Boolean(clip.editable && !clip.locked);
+                  const canTrim = Boolean(clip.editable);
                   const canMove = canMoveClipOnTimeline(clip);
                   return (
                     <div
@@ -688,13 +812,7 @@ function TimelineTracksComponent({
                         if (disabled) {
                           return;
                         }
-                        const canLock = Boolean(
-                          onToggleLock &&
-                          !clip.placeholder &&
-                          clip.trackId !== "watermark"
-                        );
-                        const canRemove = clipCanRemove(clip) && !clip.locked;
-                        if (!canLock && !canRemove) {
+                        if (!clipCanRemove(clip)) {
                           return;
                         }
                         onSelectClip?.(clip.id);
@@ -739,7 +857,12 @@ function TimelineTracksComponent({
                           peaks && peaks.length > 0 ? "px-0.5" : "px-1.5",
                           clip.placeholder
                             ? "border border-dashed border-white/20 bg-transparent text-ink-3"
-                            : `${TRACK_COLORS[track.id]} bg-gradient-to-b from-white/15 to-transparent`,
+                            : [
+                                TRACK_COLORS[track.id],
+                                peaks && peaks.length > 0
+                                  ? ""
+                                  : "bg-gradient-to-b from-white/15 to-transparent"
+                              ].join(" "),
                           canMove
                             ? "hover:brightness-125"
                             : canTrim
@@ -757,16 +880,24 @@ function TimelineTracksComponent({
                             ).map((peak, index) => (
                               <span
                                 key={`${clip.id}-p-${index}`}
-                                className="w-px shrink-0 rounded-[0.5px] bg-white/80"
+                                className={`w-px shrink-0 rounded-[0.5px] ${TRACK_PIPS[track.id]} opacity-90`}
                                 style={{
                                   height: `${waveformBarHeightPercent(peak)}%`
                                 }}
                               />
                             ))}
                           </span>
-                        ) : (
-                          clip.label
-                        )}
+                        ) : null}
+                        <span
+                          className={[
+                            "pointer-events-none relative z-[1] truncate",
+                            peaks && peaks.length > 0
+                              ? "absolute left-1 top-0.5 max-w-[calc(100%-8px)] text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.85)]"
+                              : ""
+                          ].join(" ")}
+                        >
+                          {clip.label}
+                        </span>
                       </button>
                       {timelineProject && onTrimClip && !clip.placeholder ? (
                         <>
@@ -811,7 +942,7 @@ function TimelineTracksComponent({
               ref={playheadRef}
               className="pointer-events-none absolute top-0 z-30 w-0.5 bg-accent"
               style={{
-                left: previewTime * pixelsPerSecond,
+                left: playheadTime * pixelsPerSecond,
                 height: SCENE_HEADER_HEIGHT + RULER_HEIGHT + tracksHeight
               }}
             />
@@ -825,25 +956,10 @@ function TimelineTracksComponent({
           className="fixed z-50 min-w-[148px] rounded-md border border-line bg-panel py-1 shadow-lg"
           style={{ left: menu.x, top: menu.y }}
         >
-          {/*
-          {onToggleLock && !menu.clip.placeholder ? (
-            <button
-              type="button"
-              disabled={disabled}
-              className="block w-full px-3 py-1.5 text-left text-[12px] text-ink hover:bg-elevated"
-              onClick={() => {
-                onToggleLock(menu.clip.id);
-                setMenu(undefined);
-              }}
-            >
-              {menu.clip.locked ? "Mở khóa" : "Khóa"}
-            </button>
-          ) : null}
-          */}
           {clipCanRemove(menu.clip) ? (
             <button
               type="button"
-              disabled={disabled || menu.clip.locked}
+              disabled={disabled}
               className="block w-full px-3 py-1.5 text-left text-[12px] text-danger hover:bg-danger/10 disabled:opacity-40"
               onClick={() => {
                 onRemoveClip(menu.clip);

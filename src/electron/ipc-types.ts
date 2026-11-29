@@ -61,6 +61,12 @@ export interface ImportCommentImagePayload {
   bytes: Uint8Array;
 }
 
+export interface CaptureCommentPayload {
+  projectId: string;
+  url: string;
+  imageIndex: number;
+}
+
 export interface ImportAssetsPayload {
   type: AssetType;
   category?: string;
@@ -180,6 +186,9 @@ export interface DesktopApi {
   ): Promise<ProjectState>;
   importCommentImage(
     payload: ImportCommentImagePayload
+  ): Promise<ThreadComment>;
+  captureComment(
+    payload: CaptureCommentPayload
   ): Promise<ThreadComment>;
   curateComments(
     projectId: string

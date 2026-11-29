@@ -11,6 +11,7 @@ import {
 } from "./project.js";
 import type { VideoTimeline } from "../types.js";
 import { preserveComboClips } from "./meme-combo.js";
+import { preserveCustomOverlays } from "./custom-overlay.js";
 import { sequenceCommentVisualClips } from "./overlay-sequence.js";
 import { TOPIC_POST_COMMENT_INDEX } from "./topic-constants.js";
 import {
@@ -43,8 +44,8 @@ function clipKind(
 }
 
 function makeClip(
-  partial: Omit<TimelineClip, "kind" | "volume" | "trimIn" | "sourceDuration" | "fadeIn" | "fadeOut" | "locked"> &
-    Partial<Pick<TimelineClip, "kind" | "volume" | "trimIn" | "sourceDuration" | "fadeIn" | "fadeOut" | "locked" | "muteUnderBeep" | "x" | "y" | "scale" | "animation" | "animationDuration" | "comboId" | "sfxOffset" | "comboLocked">>
+  partial: Omit<TimelineClip, "kind" | "volume" | "trimIn" | "sourceDuration" | "fadeIn" | "fadeOut"> &
+    Partial<Pick<TimelineClip, "kind" | "volume" | "trimIn" | "sourceDuration" | "fadeIn" | "fadeOut" | "muteUnderBeep" | "x" | "y" | "scale" | "animation" | "animationDuration" | "comboId" | "sfxOffset" | "comboLocked" | "origin">>
 ): TimelineClip {
   return {
     kind: partial.kind ?? clipKind(partial.trackId, partial.file),
@@ -53,7 +54,6 @@ function makeClip(
     sourceDuration: partial.sourceDuration ?? partial.duration,
     fadeIn: partial.fadeIn ?? 0,
     fadeOut: partial.fadeOut ?? 0,
-    locked: partial.locked ?? false,
     muteUnderBeep: partial.muteUnderBeep ?? (partial.trackId === "voice"),
     x: partial.x,
     y: partial.y,
@@ -63,6 +63,7 @@ function makeClip(
     comboId: partial.comboId,
     sfxOffset: partial.sfxOffset,
     comboLocked: partial.comboLocked,
+    origin: partial.origin,
     id: partial.id,
     trackId: partial.trackId,
     start: partial.start,
@@ -111,11 +112,6 @@ export function videoTimelineToProject(
   previous?: TimelineProject,
   overlayDefaults: OverlayStyleDefaults = DEFAULT_OVERLAY_STYLE_DEFAULTS
 ): TimelineProject {
-  const locked = new Map(
-    (previous?.clips ?? [])
-      .filter((clip) => clip.locked)
-      .map((clip) => [clip.id, clip])
-  );
   const clips: TimelineClip[] = [];
 
   if (timeline.backgroundFile) {
@@ -253,19 +249,18 @@ export function videoTimelineToProject(
     withCombos,
     previous?.clips ?? []
   );
-  const merged = withImageEffects.map((clip) => locked.get(clip.id) ?? clip);
-  for (const clip of locked.values()) {
-    if (!merged.some((item) => item.id === clip.id)) {
-      merged.push(clip);
-    }
-  }
-  sequenceCommentVisualClips(merged);
+  sequenceCommentVisualClips(withImageEffects);
+  const withCustom = preserveCustomOverlays(
+    withImageEffects,
+    previous?.clips ?? [],
+    previous
+  );
 
   return recomputeTotalDuration({
     version: 1,
     canvas: timeline.canvas,
     totalDuration: timeline.totalDuration,
-    clips: merged,
+    clips: withCustom,
     backgroundStart: timeline.backgroundStart,
     settings: previous?.settings ?? { ...DEFAULT_AUTO_FORMAT }
   });

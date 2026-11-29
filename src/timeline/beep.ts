@@ -5,7 +5,7 @@ import {
   type TimelineProject
 } from "./project.js";
 
-export const DEFAULT_BEEP_DURATION = 0.18;
+export const DEFAULT_BEEP_DURATION = 0.4;
 
 export function addBeepClip(
   project: TimelineProject,
@@ -29,7 +29,6 @@ export function addBeepClip(
     fadeIn: 0.01,
     fadeOut: 0.01,
     volume: 1,
-    locked: false,
     label: "Beep",
     kind: "audio"
   });
@@ -41,7 +40,7 @@ export function removeClip(
   clipId: string
 ): TimelineProject {
   const clip = project.clips.find((item) => item.id === clipId);
-  if (!clip || clip.locked) {
+  if (!clip) {
     return project;
   }
   return recomputeTotalDuration({
@@ -50,7 +49,7 @@ export function removeClip(
   });
 }
 
-/** 16-bit PCM WAV, 0.18s 1000Hz beep. */
+/** 16-bit PCM WAV, 0.4s 1000Hz beep. */
 export function createBeepWav(
   duration = DEFAULT_BEEP_DURATION,
   frequency = 1000,
