@@ -157,6 +157,8 @@ export interface ThreadAnalysis {
   topicPostSfxId?: string | null;
   topicPostExtraSfxIds?: string[];
   backgroundAssetId?: string | null;
+  /** Saved background start in seconds; null/undefined means not chosen yet. */
+  backgroundStart?: number | null;
   musicAssetId?: string | null;
 
   tone:
@@ -273,6 +275,8 @@ export interface VideoTimeline {
   totalDuration: number;
   backgroundFile?: string;
   backgroundStart?: number;
+  /** Real length of the background video, used to bound the start picker. */
+  backgroundSourceDuration?: number;
   musicFile?: string;
   topicIntro?: TimelineTopicIntro;
   scenes: TimelineScene[];

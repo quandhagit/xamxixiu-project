@@ -12,6 +12,10 @@ export const CUSTOM_TABS = [
     label: "Meme"
   },
   {
+    id: "video",
+    label: "Video"
+  },
+  {
     id: "watermark",
     label: "Watermark"
   }

@@ -1,3 +1,5 @@
+import { OVERLAY_FONTS } from "./overlay-fonts.js";
+
 export interface TopicTitleStyle {
   background: string;
   border: number;
@@ -11,16 +13,7 @@ export interface TopicTitleStyle {
   y: number;
 }
 
-export const TOPIC_TITLE_FONTS = [
-  { label: "Roboto", css: "Roboto, Arial, sans-serif" },
-  { label: "Arial", css: "Arial, sans-serif" },
-  { label: "Segoe UI", css: '"Segoe UI", sans-serif' },
-  { label: "Times New Roman", css: '"Times New Roman", Times, serif' },
-  { label: "Georgia", css: "Georgia, serif" },
-  { label: "Verdana", css: "Verdana, sans-serif" },
-  { label: "Tahoma", css: "Tahoma, sans-serif" },
-  { label: "Impact", css: "Impact, sans-serif" }
-] as const;
+export const TOPIC_TITLE_FONTS = OVERLAY_FONTS;
 
 export const TOPIC_TITLE_STYLE_LIMITS = {
   radius: { min: 0, max: 80 },

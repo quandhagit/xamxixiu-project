@@ -14,6 +14,7 @@ import {
 } from "../../../src/timeline/project";
 import {
   canMoveClipOnPreview,
+  canResizeClipOnPreview,
   clipPositionFromPointer,
   previewPointerMoved
 } from "../../../src/timeline/clip-position";
@@ -47,6 +48,7 @@ import {
   previewStageMode,
   previewStageScale
 } from "./preview-chrome";
+import { ResizeHandles } from "./ResizeHandles";
 import {
   commentCaptureCardStyle,
   DEFAULT_COMMENT_CAPTURE_STYLE,
@@ -270,7 +272,9 @@ function visualStyle(
   return {
     position: "absolute",
     width: `${restScale * 100}%`,
-    maxHeight: "100%",
+    // Export sizes meme/video by width only (no height cap), so the preview
+    // must not cap them either when scale > 1.
+    ...(canResizeClipOnPreview(clip) ? {} : { maxHeight: "100%" }),
     left: `${left}%`,
     top: `${top}%`,
     transform: `translate(-50%, -50%)${shakeShift} scale(${zoom})`,
@@ -599,6 +603,7 @@ export const HyperframesPlayer = memo(function HyperframesPlayer({
   onScrubbingChange,
   onSelectClip,
   onPositionCommit,
+  onScaleCommit,
   timeRef,
   subscribeTime
 }: {
@@ -616,6 +621,7 @@ export const HyperframesPlayer = memo(function HyperframesPlayer({
   onScrubbingChange?: (scrubbing: boolean) => void;
   onSelectClip?: (clipId: string | undefined) => void;
   onPositionCommit?: (clipId: string, x: number, y: number) => void;
+  onScaleCommit?: (clipId: string, scale: number) => void;
   timeRef?: React.RefObject<number>;
   subscribeTime?: (listener: PreviewClockListener) => () => void;
 }): React.ReactElement {
@@ -959,6 +965,22 @@ export const HyperframesPlayer = memo(function HyperframesPlayer({
   }
 
   const expanded = stageMode !== "docked";
+  const resizeClip = selectedClipId
+    ? clips.find(
+        (clip) =>
+          clip.id === selectedClipId &&
+          canResizeClipOnPreview(clip) &&
+          Boolean(assets[clip.file])
+      )
+    : undefined;
+
+  function clipNode(clipId: string): HTMLElement | null {
+    return (
+      frameRef.current?.querySelector<HTMLElement>(
+        `[data-clip-id="${CSS.escape(clipId)}"]`
+      ) ?? null
+    );
+  }
 
   return (
     <>
@@ -1033,6 +1055,26 @@ export const HyperframesPlayer = memo(function HyperframesPlayer({
           </div>
         ) : null}
         </div>
+        {resizeClip ? (
+          <ResizeHandles
+            key={resizeClip.id}
+            containerRef={frameRef}
+            getTarget={() => clipNode(resizeClip.id)}
+            scale={resizeClip.scale ?? 1}
+            zIndex={15}
+            onResize={(scale) => {
+              const node = clipNode(resizeClip.id);
+              if (node) {
+                node.style.width = `${scale * 100}%`;
+              }
+            }}
+            onResizeEnd={(scale, changed) => {
+              if (changed) {
+                onScaleCommit?.(resizeClip.id, scale);
+              }
+            }}
+          />
+        ) : null}
         <div
           className={[
             "pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/80 to-transparent",

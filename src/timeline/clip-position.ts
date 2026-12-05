@@ -66,3 +66,51 @@ export function previewPointerMoved(
   const dy = clientY - originY;
   return dx * dx + dy * dy >= thresholdPx * thresholdPx;
 }
+
+export const PREVIEW_RESIZE_TRACKS = ["meme", "video"] as const;
+
+const RESIZE_TRACKS = new Set<string>(PREVIEW_RESIZE_TRACKS);
+
+export const CLIP_SCALE_LIMITS = { min: 0.1, max: 2 } as const;
+
+export function clampClipScale(value: number, fallback = 1): number {
+  if (!Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.max(CLIP_SCALE_LIMITS.min, Math.min(CLIP_SCALE_LIMITS.max, value));
+}
+
+export function canResizeClipOnPreview(clip: {
+  trackId: string;
+  kind?: string;
+}): boolean {
+  return RESIZE_TRACKS.has(clip.trackId) && clip.kind !== "audio";
+}
+
+/**
+ * Corner drag scales symmetrically around the element center, so only
+ * `scale` changes and the stored x/y (center) stay put.
+ */
+export function clipScaleFromCornerDrag(input: {
+  startScale: number;
+  centerX: number;
+  centerY: number;
+  originX: number;
+  originY: number;
+  clientX: number;
+  clientY: number;
+}): number {
+  const startDistance = Math.hypot(
+    input.originX - input.centerX,
+    input.originY - input.centerY
+  );
+  if (!(startDistance > 0)) {
+    return clampClipScale(input.startScale);
+  }
+  const distance = Math.hypot(
+    input.clientX - input.centerX,
+    input.clientY - input.centerY
+  );
+  const next = input.startScale * (distance / startDistance);
+  return Math.round(clampClipScale(next, input.startScale) * 1000) / 1000;
+}

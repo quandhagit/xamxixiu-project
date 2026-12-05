@@ -1,3 +1,4 @@
+import { overlayFontFaceCss } from "../../src/overlay-fonts";
 import type {
   Metadata
 } from "next";
@@ -26,6 +27,7 @@ export default function RootLayout({
   return (
     <html lang="vi" className={inter.variable}>
       <body className={inter.className}>
+        <style>{overlayFontFaceCss("/fonts")}</style>
         <AppShell />
         <div hidden>{children}</div>
         <ErrorToastHost />

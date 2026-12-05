@@ -51,6 +51,7 @@ export function createDefaultAnalysis(
     topicPostSfxId: existing?.topicPostSfxId ?? null,
     topicPostExtraSfxIds: existing?.topicPostExtraSfxIds,
     backgroundAssetId: existing?.backgroundAssetId,
+    backgroundStart: existing?.backgroundStart,
     musicAssetId: existing?.musicAssetId,
     topicIntroEnabled: existing?.topicIntroEnabled ?? true,
     topicTitleVoiceMode:

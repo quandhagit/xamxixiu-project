@@ -2,6 +2,10 @@ export const WAVEFORM_BAR_PITCH_PX = 2;
 export const WAVEFORM_PEAKS_PER_SECOND = 32;
 export const WAVEFORM_PEAKS_MIN = 240;
 export const WAVEFORM_PEAKS_MAX = 8192;
+/** RMS that fills the waveform. Higher = shorter bars for typical speech/music. */
+export const WAVEFORM_LOUDNESS_REF = 0.15;
+export const WAVEFORM_BAR_MIN_PERCENT = 8;
+export const WAVEFORM_BAR_RANGE_PERCENT = 72;
 
 export function waveformBarCount(
   widthPx: number,
@@ -53,9 +57,43 @@ export function sampleWaveformPeaks(
   return sampled;
 }
 
-export function waveformBarHeightPercent(peak: number): number {
-  const value = Number.isFinite(peak) ? Math.max(0, Math.min(1, peak)) : 0;
-  return 14 + value * 82;
+export function waveformBarHeightPercent(peak: number, volume = 1): number {
+  const gain = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 1;
+  if (gain <= 0) {
+    return 0;
+  }
+  const value = Number.isFinite(peak) ? Math.max(0, peak) : 0;
+  const effective = Math.min(1, (value * gain) / WAVEFORM_LOUDNESS_REF);
+  return Math.round(
+    (WAVEFORM_BAR_MIN_PERCENT + effective * WAVEFORM_BAR_RANGE_PERCENT) * 100
+  ) / 100;
+}
+
+export function waveformPeaksFromSamples(
+  data: ArrayLike<number>,
+  count: number
+): number[] {
+  if (count <= 0 || data.length === 0) {
+    return [];
+  }
+  const size = Math.max(1, Math.floor(data.length / count));
+  const peaks: number[] = [];
+  let sumSq = 0;
+  let samples = 0;
+  for (let index = 0; index < count; index += 1) {
+    let peak = 0;
+    const start = index * size;
+    for (let sample = start; sample < start + size && sample < data.length; sample += 1) {
+      const value = data[sample] ?? 0;
+      peak = Math.max(peak, Math.abs(value));
+      sumSq += value * value;
+      samples += 1;
+    }
+    peaks.push(peak);
+  }
+  const rms = Math.min(1, Math.sqrt(sumSq / Math.max(1, samples)));
+  const maxPeak = Math.max(...peaks, 0.0001);
+  return peaks.map((peak) => (peak / maxPeak) * rms);
 }
 
 export async function computeWaveformPeaks(
@@ -71,18 +109,7 @@ export async function computeWaveformPeaks(
     const buffer = await context.decodeAudioData(await response.arrayBuffer());
     const data = buffer.getChannelData(0);
     const count = buckets ?? waveformBucketCount(buffer.duration);
-    const size = Math.max(1, Math.floor(data.length / count));
-    const peaks: number[] = [];
-    for (let index = 0; index < count; index += 1) {
-      let sum = 0;
-      const start = index * size;
-      for (let sample = start; sample < start + size && sample < data.length; sample += 1) {
-        sum += Math.abs(data[sample] ?? 0);
-      }
-      peaks.push(sum / size);
-    }
-    const max = Math.max(...peaks, 0.0001);
-    return peaks.map((value) => value / max);
+    return waveformPeaksFromSamples(data, count);
   } catch {
     return [];
   } finally {

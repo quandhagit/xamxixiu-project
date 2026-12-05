@@ -882,7 +882,7 @@ function TimelineTracksComponent({
                                 key={`${clip.id}-p-${index}`}
                                 className={`w-px shrink-0 rounded-[0.5px] ${TRACK_PIPS[track.id]} opacity-90`}
                                 style={{
-                                  height: `${waveformBarHeightPercent(peak)}%`
+                                  height: `${waveformBarHeightPercent(peak, clip.volume ?? 1)}%`
                                 }}
                               />
                             ))}

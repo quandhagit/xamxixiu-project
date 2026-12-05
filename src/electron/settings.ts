@@ -18,7 +18,8 @@ import {
 } from "../topic-title-style.js";
 import {
   clampMemeDefaultStyle,
-  DEFAULT_MEME_STYLE
+  DEFAULT_MEME_STYLE,
+  DEFAULT_VIDEO_MEME_STYLE
 } from "../meme-style.js";
 import {
   clampImageEffectStyle,
@@ -94,8 +95,10 @@ export function settingsFromEnv(): AppSettings {
     commentCapture: DEFAULT_COMMENT_CAPTURE_STYLE,
     topicTitle: DEFAULT_TOPIC_TITLE_STYLE,
     meme: DEFAULT_MEME_STYLE,
+    videoMeme: DEFAULT_VIDEO_MEME_STYLE,
     imageEffect: DEFAULT_IMAGE_EFFECT,
-    watermark: DEFAULT_WATERMARK_STYLE
+    watermark: DEFAULT_WATERMARK_STYLE,
+    backgroundRandomStart: true
   };
 }
 
@@ -207,11 +210,22 @@ export function normalizeSettings(
       fallback.topicTitle
     ),
     meme: clampMemeDefaultStyle(input.meme, fallback.meme),
+    // Older settings had one meme style for both: start video from it.
+    videoMeme: clampMemeDefaultStyle(
+      input.videoMeme,
+      input.videoMeme === undefined
+        ? clampMemeDefaultStyle(input.meme, fallback.meme)
+        : fallback.videoMeme
+    ),
     imageEffect: clampImageEffectStyle(
       input.imageEffect,
       fallback.imageEffect
     ),
-    watermark: clampWatermarkStyle(input.watermark, fallback.watermark)
+    watermark: clampWatermarkStyle(input.watermark, fallback.watermark),
+    backgroundRandomStart:
+      typeof input.backgroundRandomStart === "boolean"
+        ? input.backgroundRandomStart
+        : fallback.backgroundRandomStart
   };
 }
 

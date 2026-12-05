@@ -24,6 +24,7 @@ import {
   resolveClipImageEffect,
   type ImageEffectStyle
 } from "../image-effect.js";
+import { overlayFontFaceCss } from "../overlay-fonts.js";
 import {
   clampWatermarkStyle,
   watermarkCssText,
@@ -353,6 +354,7 @@ export function compileTimelineProject(
       img.clip, video.clip { object-fit: contain; }
       .watermark { position: absolute; left: 0; top: 0; white-space: nowrap; pointer-events: none; }
       audio { display: none; }
+      ${overlayFontFaceCss("fonts")}
     </style>
   </head>
   <body>

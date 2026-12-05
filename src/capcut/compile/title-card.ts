@@ -6,6 +6,10 @@ import {
   TOPIC_TITLE_WIDTH_FRACTION
 } from "../../timeline/topic-constants.js";
 import {
+  outlineText,
+  resolveOverlayFontFile
+} from "../../overlay-font-render.js";
+import {
   clampTopicTitleStyle,
   DEFAULT_TOPIC_TITLE_STYLE,
   overlayCanvasPx,
@@ -16,6 +20,10 @@ import {
 const TITLE_LINE_HEIGHT = 1.2;
 const AVERAGE_GLYPH_EM = 0.6;
 const MAX_TITLE_LINES = 12;
+
+function roundPx(value: number): number {
+  return Math.round(value * 100) / 100;
+}
 
 function escapeXml(value: string): string {
   return value
@@ -158,15 +166,34 @@ export async function renderTopicTitleCard(
     cardHeight,
     lines
   } = topicTitleCardMetrics(title, style);
-  const escapedLines = lines.map(escapeXml);
   const lineHeight = fontSize * TITLE_LINE_HEIGHT;
-  const firstBaseline = border + padding + fontSize * 0.8;
-  const titleLines = escapedLines
-    .map(
-      (line, index) =>
-        `<tspan x="${cardWidth / 2}" dy="${index === 0 ? 0 : lineHeight}">${line}</tspan>`
-    )
-    .join("");
+  const fontFile = resolveOverlayFontFile(style.fontFamily);
+  const outlined = fontFile
+    ? lines.map((line) =>
+        line ? outlineText(line, fontFile, fontSize) : undefined
+      )
+    : undefined;
+  const useOutlines =
+    outlined?.some((line) => line && line.d.length > 0) === true;
+  const titleMarkup = useOutlines
+    ? outlined!
+        .map((line, index) => {
+          if (!line?.d) {
+            return "";
+          }
+          const baseline =
+            border + padding + line.ascent + index * lineHeight;
+          const x = (cardWidth - line.width) / 2;
+          return `<path d="${escapeXml(line.d)}" transform="translate(${roundPx(x)} ${roundPx(baseline)})" fill="${style.color}"/>`;
+        })
+        .join("")
+    : `<text x="${cardWidth / 2}" y="${border + padding + fontSize * 0.8}" class="title">${lines
+        .map(escapeXml)
+        .map(
+          (line, index) =>
+            `<tspan x="${cardWidth / 2}" dy="${index === 0 ? 0 : lineHeight}">${line}</tspan>`
+        )
+        .join("")}</text>`;
   const innerLeft = border;
   const innerTop = border;
   const innerWidthPx = Math.max(0, cardWidth - border * 2);
@@ -206,7 +233,7 @@ export async function renderTopicTitleCard(
         fill="${outerFill}"
       />
       ${innerRect}
-      <text x="${cardWidth / 2}" y="${firstBaseline}" class="title">${titleLines}</text>
+      ${titleMarkup}
     </svg>
   `;
 

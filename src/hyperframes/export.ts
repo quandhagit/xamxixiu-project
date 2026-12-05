@@ -9,6 +9,7 @@ import type { ImageEffectStyle } from "../image-effect.js";
 import type { WatermarkStyle } from "../watermark-style.js";
 import { compileTimelineProject } from "./compile.js";
 import { getExportEngine } from "./engine.js";
+import { resolveOverlayFontsDirectory } from "../overlay-font-render.js";
 
 export async function writeHyperframesProject(
   projectDirectory: string,
@@ -36,6 +37,10 @@ export async function writeHyperframesProject(
   });
   const entry = path.join(outputDir, "index.html");
   await fs.writeFile(entry, html, "utf-8");
+  const fonts = resolveOverlayFontsDirectory();
+  if (fonts) {
+    await fs.cp(fonts, path.join(outputDir, "fonts"), { recursive: true });
+  }
   return outputDir;
 }
 

@@ -8,7 +8,10 @@ import {
 } from "react";
 import { DEFAULT_COMMENT_CAPTURE_STYLE } from "../../../src/capture-style";
 import { DEFAULT_TOPIC_TITLE_STYLE } from "../../../src/topic-title-style";
-import { DEFAULT_MEME_STYLE } from "../../../src/meme-style";
+import {
+  DEFAULT_MEME_STYLE,
+  DEFAULT_VIDEO_MEME_STYLE
+} from "../../../src/meme-style";
 import { DEFAULT_IMAGE_EFFECT } from "../../../src/image-effect";
 import { DEFAULT_WATERMARK_STYLE } from "../../../src/watermark-style";
 import type {
@@ -49,14 +52,17 @@ const EMPTY_SETTINGS: AppSettings = {
   commentCapture: DEFAULT_COMMENT_CAPTURE_STYLE,
   topicTitle: DEFAULT_TOPIC_TITLE_STYLE,
   meme: DEFAULT_MEME_STYLE,
+  videoMeme: DEFAULT_VIDEO_MEME_STYLE,
   imageEffect: DEFAULT_IMAGE_EFFECT,
-  watermark: DEFAULT_WATERMARK_STYLE
+  watermark: DEFAULT_WATERMARK_STYLE,
+  backgroundRandomStart: true
 };
 
 type TabId =
   | "ai"
   | "vbee"
   | "threads"
+  | "timeline"
   | "abbreviations";
 
 const TABS: Array<{
@@ -78,6 +84,11 @@ const TABS: Array<{
     id: "threads",
     label: "Threads",
     hint: "Đăng nhập trình duyệt"
+  },
+  {
+    id: "timeline",
+    label: "Timeline",
+    hint: "Background"
   },
   {
     id: "abbreviations",
@@ -707,6 +718,39 @@ export function SettingsDialog({
                     ? "Đang mở... đóng cửa sổ trình duyệt khi đăng nhập xong"
                     : "Mở trình duyệt để đăng nhập"}
                 </Button>
+              </section>
+            ) : null}
+
+            {activeTab === "timeline" ? (
+              <section className="mx-auto max-w-2xl space-y-4">
+                <h4 className="text-[11px] font-medium uppercase tracking-wide text-ink-3">
+                  Background
+                </h4>
+                <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-line bg-panel p-3">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5 accent-accent"
+                    checked={settings.backgroundRandomStart}
+                    onChange={(event) =>
+                      setSettings((current) => ({
+                        ...current,
+                        backgroundRandomStart: event.target.checked
+                      }))
+                    }
+                  />
+                  <span>
+                    <span className="block text-[13px] text-ink">
+                      Chọn đoạn ngẫu nhiên trong background
+                    </span>
+                    <span className="mt-1 block text-[12px] leading-5 text-ink-3">
+                      Bật: mỗi video lấy một đoạn ngẫu nhiên của background.
+                      Tắt: luôn bắt đầu từ 0s. Chỉ áp dụng khi tạo timeline
+                      lần đầu hoặc khi đổi background; đoạn đã chọn không bị
+                      đổi khi dựng lại timeline. Bấm vào clip Background trên
+                      timeline để tự chọn đoạn bắt đầu.
+                    </span>
+                  </span>
+                </label>
               </section>
             ) : null}
 

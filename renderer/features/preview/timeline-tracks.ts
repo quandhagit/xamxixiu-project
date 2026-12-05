@@ -9,9 +9,10 @@ import type {
   VideoTimeline
 } from "../../../src/types";
 import { withAnimationLabel } from "../../../src/timeline/clip-motion";
-import type {
-  TimelineClip,
-  TimelineProject
+import {
+  defaultClipVolume,
+  type TimelineClip,
+  type TimelineProject
 } from "../../../src/timeline/project";
 import {
   TOPIC_POST_COMMENT_INDEX
@@ -53,6 +54,7 @@ export interface TimelineTrackClip {
   placeholder: boolean;
   fadeIn?: number;
   fadeOut?: number;
+  volume?: number;
   origin?: "custom";
   commentIndex?: number | null;
   target?: TimelineAssetTarget;
@@ -91,6 +93,27 @@ export function isAudioTrack(id: string): boolean {
     (TRACK_IDS as readonly string[]).includes(id) &&
     !VISUAL_TRACKS.has(id as TrackId)
   );
+}
+
+export function clipHasVolumeControl(clip: {
+  trackId: string;
+  kind?: string;
+}): boolean {
+  if (isAudioTrack(clip.trackId)) {
+    return true;
+  }
+  return (
+    clip.trackId === "video" ||
+    clip.trackId === "background" ||
+    clip.kind === "video"
+  );
+}
+
+export function clipHasFadeControl(clip: {
+  trackId: string;
+  kind?: string;
+}): boolean {
+  return !isAudioTrack(clip.trackId) && clip.kind !== "audio";
 }
 
 const CLIP_COLOR_VISUAL =
@@ -593,6 +616,7 @@ function toProjectTrackClip(clip: TimelineClip): TimelineTrackClip {
     placeholder: false,
     fadeIn: clip.fadeIn,
     fadeOut: clip.fadeOut,
+    volume: clip.volume,
     origin: clip.origin,
     commentIndex: clip.commentIndex,
     target: targetFromProjectClip(clip)
@@ -680,6 +704,7 @@ export function getTimelineTracks(
     file: timeline.musicFile,
     editable: true,
     placeholder: !timeline.musicFile,
+    volume: defaultClipVolume("music"),
     target: { kind: "music" }
   });
 
@@ -720,7 +745,8 @@ export function getTimelineTracks(
         label: formatClipLabel(timeline.topicIntro.openSfxFile),
         file: timeline.topicIntro.openSfxFile,
         editable: false,
-        placeholder: false
+        placeholder: false,
+        volume: defaultClipVolume("sfx")
       });
     }
     if (
@@ -735,7 +761,8 @@ export function getTimelineTracks(
         label: formatClipLabel(timeline.topicIntro.titleVoiceFile),
         file: timeline.topicIntro.titleVoiceFile,
         editable: false,
-        placeholder: false
+        placeholder: false,
+        volume: defaultClipVolume("voice")
       });
     }
   } else {
@@ -776,7 +803,8 @@ export function getTimelineTracks(
         label: formatClipLabel(block.audioFile),
         file: block.audioFile,
         editable: false,
-        placeholder: false
+        placeholder: false,
+        volume: defaultClipVolume("voice")
       });
 
       const postVoiceStart =
@@ -827,6 +855,9 @@ export function getTimelineTracks(
           file: overlay.file,
           editable: true,
           placeholder: false,
+          volume: isAudioTrack(trackId)
+            ? defaultClipVolume(trackId)
+            : undefined,
           target: {
             kind: trackId,
             commentIndex,

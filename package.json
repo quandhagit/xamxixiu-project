@@ -1,6 +1,6 @@
 {
   "name": "xamxixiu-project",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Tạo video ngắn từ bài đăng Threads",
   "author": "Xàm Xí Xíu",
   "main": "dist-electron/electron/main.js",
@@ -36,6 +36,7 @@
     "dotenv": "^18.0.5",
     "electron-updater": "^6.8.11",
     "express": "^5.2.1",
+    "fontkit": "2.0.4",
     "lucide-react": "^1.70.0",
     "music-metadata": "^12.0.0",
     "next": "^16.3.8",
@@ -104,6 +105,10 @@
       {
         "from": "vendor/playwright-chromium",
         "to": "playwright-chromium"
+      },
+      {
+        "from": "renderer/public/fonts",
+        "to": "fonts"
       }
     ],
     "win": {

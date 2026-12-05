@@ -142,8 +142,12 @@ export interface AppSettings {
   commentCapture: CommentCaptureStyle;
   topicTitle: TopicTitleStyle;
   meme: MemeDefaultStyle;
+  /** Default layout for video memes (track "video"). */
+  videoMeme: MemeDefaultStyle;
   imageEffect: ImageEffectStyle;
   watermark: WatermarkStyle;
+  /** Pick a random part of the background video for a new timeline. */
+  backgroundRandomStart: boolean;
 }
 
 export interface SaveSettingsResult {

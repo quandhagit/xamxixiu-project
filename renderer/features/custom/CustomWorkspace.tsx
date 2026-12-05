@@ -30,6 +30,7 @@ import {
   clampMemeDefaultStyle,
   DEFAULT_MEME_STYLE,
   MEME_STYLE_CHANGED,
+  VIDEO_MEME_STYLE_CHANGED,
   MEME_STYLE_LIMITS,
   type MemeDefaultStyle
 } from "../../../src/meme-style";
@@ -57,6 +58,7 @@ import {
   watermarkPoint,
   type WatermarkStyle
 } from "../../../src/watermark-style";
+import { OVERLAY_FONT_GROUPS } from "../../../src/overlay-fonts";
 import { TOPIC_TITLE_WIDTH_FRACTION } from "../../../src/timeline/topic-constants";
 import {
   overlayRestLeftPercent,
@@ -67,6 +69,8 @@ import {
   previewStageScale
 } from "../preview/preview-chrome";
 import { useErrorToast } from "../app/ErrorToast";
+import { ResizeHandles } from "../preview/ResizeHandles";
+import { pickPreviewMeme, type PreviewMemeKind } from "./preview-meme";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { Panel } from "../ui/Panel";
@@ -76,7 +80,6 @@ import {
   CUSTOM_TABS,
   type CustomTabId
 } from "./custom-tabs";
-import { pickPreviewMeme } from "./preview-meme";
 
 function NumberField({
   id,
@@ -230,13 +233,15 @@ async function loadPreviewCapture(): Promise<string | undefined> {
   return undefined;
 }
 
-async function loadPreviewMeme(): Promise<string | undefined> {
+async function loadPreviewMeme(
+  kind: PreviewMemeKind
+): Promise<string | undefined> {
   if (!window.xamxixiu?.listAssets || !window.xamxixiu.getAssetPreview) {
     return undefined;
   }
 
   const assets = await window.xamxixiu.listAssets();
-  const meme = pickPreviewMeme(assets);
+  const meme = pickPreviewMeme(assets, kind);
   if (!meme) {
     return undefined;
   }
@@ -769,19 +774,11 @@ function TopicTitlePanel({
             <span className="mb-1 block text-[11px] font-medium tracking-wide text-ink-3">
               Font
             </span>
-            <Select
+            <FontFamilySelect
               id="title-font-family"
               value={style.fontFamily}
-              onChange={(event) =>
-                update({ fontFamily: event.target.value })
-              }
-            >
-              {TOPIC_TITLE_FONTS.map((font) => (
-                <option key={font.css} value={font.css}>
-                  {font.label}
-                </option>
-              ))}
-            </Select>
+              onChange={(fontFamily) => update({ fontFamily })}
+            />
           </label>
           <NumberField
             id="title-font-size"
@@ -862,11 +859,36 @@ function TopicTitlePanel({
   );
 }
 
+const MEME_PANEL_COPY = {
+  image: {
+    idPrefix: "meme",
+    settingsKey: "meme",
+    changedEvent: MEME_STYLE_CHANGED,
+    readError: "Không đọc được style meme.",
+    saveError: "Không lưu được style meme.",
+    alt: "Preview meme",
+    empty: "Chưa có meme trong library. Hãy import một ảnh meme để xem preview."
+  },
+  video: {
+    idPrefix: "video-meme",
+    settingsKey: "videoMeme",
+    changedEvent: VIDEO_MEME_STYLE_CHANGED,
+    readError: "Không đọc được style video.",
+    saveError: "Không lưu được style video.",
+    alt: "Preview video meme",
+    empty: "Chưa có video meme trong library. Hãy import một video meme để xem preview."
+  }
+} as const;
+
 function MemePanel({
-  visible
+  visible,
+  kind
 }: {
   visible: boolean;
+  kind: PreviewMemeKind;
 }): React.ReactElement {
+  const copy = MEME_PANEL_COPY[kind];
+  const previewRef = useRef<HTMLElement | null>(null);
   const setError = useErrorToast();
   const [style, setStyle] = useState<MemeDefaultStyle>(DEFAULT_MEME_STYLE);
   const [saved, setSaved] = useState<MemeDefaultStyle>(DEFAULT_MEME_STYLE);
@@ -905,7 +927,7 @@ function MemePanel({
         if (cancelled) {
           return;
         }
-        const next = clampMemeDefaultStyle(settings.meme);
+        const next = clampMemeDefaultStyle(settings[copy.settingsKey]);
         setSaved(next);
         if (!dirtyRef.current) {
           setStyle(next);
@@ -916,7 +938,7 @@ function MemePanel({
           setError(
             reason instanceof Error
               ? reason.message
-              : "Không đọc được style meme."
+              : copy.readError
           );
         }
       })
@@ -929,7 +951,7 @@ function MemePanel({
     return () => {
       cancelled = true;
     };
-  }, [visible, setError]);
+  }, [visible, setError, copy]);
 
   useEffect(() => {
     if (!visible) {
@@ -937,7 +959,8 @@ function MemePanel({
     }
 
     let cancelled = false;
-    void loadPreviewMeme()
+    setPreviewSrc(undefined);
+    void loadPreviewMeme(kind)
       .then((source) => {
         if (!cancelled) {
           setPreviewSrc(source);
@@ -952,7 +975,7 @@ function MemePanel({
     return () => {
       cancelled = true;
     };
-  }, [visible]);
+  }, [visible, kind]);
 
   useLayoutEffect(() => {
     if (!visible) {
@@ -990,12 +1013,12 @@ function MemePanel({
       const current = await window.xamxixiu.getSettings();
       await window.xamxixiu.saveSettings({
         ...current,
-        meme: next
+        [copy.settingsKey]: next
       });
       setStyle(next);
       setSaved(next);
       window.dispatchEvent(
-        new CustomEvent(MEME_STYLE_CHANGED, {
+        new CustomEvent(copy.changedEvent, {
           detail: next
         })
       );
@@ -1003,7 +1026,7 @@ function MemePanel({
       setError(
         reason instanceof Error
           ? reason.message
-          : "Không lưu được style meme."
+          : copy.saveError
       );
     } finally {
       setSaving(false);
@@ -1015,7 +1038,7 @@ function MemePanel({
       <Panel>
         <div className="space-y-3">
           <NumberField
-            id="meme-x"
+            id={`${copy.idPrefix}-x`}
             label="X"
             value={style.x}
             min={MEME_STYLE_LIMITS.x.min}
@@ -1025,7 +1048,7 @@ function MemePanel({
             onChange={(x) => update({ x })}
           />
           <NumberField
-            id="meme-y"
+            id={`${copy.idPrefix}-y`}
             label="Y"
             value={style.y}
             min={MEME_STYLE_LIMITS.y.min}
@@ -1035,7 +1058,7 @@ function MemePanel({
             onChange={(y) => update({ y })}
           />
           <NumberField
-            id="meme-scale"
+            id={`${copy.idPrefix}-scale`}
             label="Scale"
             value={style.scale}
             min={MEME_STYLE_LIMITS.scale.min}
@@ -1045,7 +1068,7 @@ function MemePanel({
             onChange={(scale) => update({ scale })}
           />
           <NumberField
-            id="meme-fade-in"
+            id={`${copy.idPrefix}-fade-in`}
             label="Fade in"
             value={style.fadeIn}
             min={MEME_STYLE_LIMITS.fadeIn.min}
@@ -1078,24 +1101,43 @@ function MemePanel({
             style={PREVIEW_CHECKERBOARD}
           >
             {previewSrc ? (
-              <div style={previewStageBoxStyle(displayScale)}>
-                <img
-                  src={previewSrc}
-                  alt="Preview meme"
-                  style={{
-                    position: "absolute",
-                    width: `${style.scale * 100}%`,
-                    maxHeight: "100%",
-                    left: `${overlayRestLeftPercent(style.x)}%`,
-                    top: `${overlayRestTopPercent(style.y)}%`,
-                    transform: "translate(-50%, -50%)",
-                    objectFit: "contain"
-                  }}
+              <>
+                <div style={previewStageBoxStyle(displayScale)}>
+                  {kind === "video" ? (
+                    <video
+                      ref={(element) => {
+                        previewRef.current = element;
+                      }}
+                      src={previewSrc}
+                      aria-label={copy.alt}
+                      muted
+                      loop
+                      autoPlay
+                      playsInline
+                      style={memePreviewStyle(style)}
+                    />
+                  ) : (
+                    <img
+                      ref={(element) => {
+                        previewRef.current = element;
+                      }}
+                      src={previewSrc}
+                      alt={copy.alt}
+                      draggable={false}
+                      style={memePreviewStyle(style)}
+                    />
+                  )}
+                </div>
+                <ResizeHandles
+                  containerRef={stageRef}
+                  getTarget={() => previewRef.current}
+                  scale={style.scale}
+                  onResize={(scale) => update({ scale })}
                 />
-              </div>
+              </>
             ) : (
               <p className="absolute inset-0 flex items-center justify-center px-4 text-center text-[13px] text-neutral-600">
-                Chưa có meme trong library. Hãy import một ảnh meme để xem preview.
+                {copy.empty}
               </p>
             )}
           </div>
@@ -1103,6 +1145,19 @@ function MemePanel({
       </Panel>
     </div>
   );
+}
+
+function memePreviewStyle(style: MemeDefaultStyle): React.CSSProperties {
+  // Same layout rules as the timeline preview / export: width-driven, no
+  // height cap, centered on (x, y).
+  return {
+    position: "absolute",
+    width: `${style.scale * 100}%`,
+    left: `${overlayRestLeftPercent(style.x)}%`,
+    top: `${overlayRestTopPercent(style.y)}%`,
+    transform: "translate(-50%, -50%)",
+    objectFit: "contain"
+  };
 }
 
 function WatermarkPanel({
@@ -1263,17 +1318,11 @@ function WatermarkPanel({
             <span className="mb-1 block text-[11px] font-medium tracking-wide text-ink-3">
               Font
             </span>
-            <Select
+            <FontFamilySelect
               id="watermark-font-family"
               value={style.fontFamily}
-              onChange={(event) => update({ fontFamily: event.target.value })}
-            >
-              {TOPIC_TITLE_FONTS.map((font) => (
-                <option key={font.css} value={font.css}>
-                  {font.label}
-                </option>
-              ))}
-            </Select>
+              onChange={(fontFamily) => update({ fontFamily })}
+            />
           </label>
           <NumberField
             id="watermark-font-size"
@@ -1361,6 +1410,41 @@ function WatermarkPanel({
   );
 }
 
+function FontFamilySelect({
+  id,
+  value,
+  onChange
+}: {
+  id: string;
+  value: string;
+  onChange: (fontFamily: string) => void;
+}): React.ReactElement {
+  return (
+    <Select
+      id={id}
+      value={value}
+      style={{ fontFamily: value }}
+      onChange={(event) => onChange(event.target.value)}
+    >
+      {OVERLAY_FONT_GROUPS.map((group) => (
+        <optgroup key={group} label={group}>
+          {TOPIC_TITLE_FONTS.filter((font) => font.group === group).map(
+            (font) => (
+              <option
+                key={font.css}
+                value={font.css}
+                style={{ fontFamily: font.css }}
+              >
+                {font.label}
+              </option>
+            )
+          )}
+        </optgroup>
+      ))}
+    </Select>
+  );
+}
+
 export function CustomWorkspace({
   visible = true
 }: {
@@ -1373,7 +1457,7 @@ export function CustomWorkspace({
       <div>
         <h2 className="text-sm font-medium text-ink">Custom</h2>
         <p className="mt-0.5 text-[12px] text-ink-3">
-          Tùy chỉnh title topic, comment capture, meme và watermark. Style đã lưu áp dụng live trên Timeline và export, không ghi vào file ảnh.
+          Tùy chỉnh title topic, comment capture, meme, video và watermark. Kéo góc trong preview để đổi size. Style đã lưu áp dụng live trên Timeline và export, không ghi vào file ảnh.
         </p>
       </div>
       <div className="mt-3 flex flex-wrap gap-1 border-b border-line pb-2">
@@ -1402,7 +1486,12 @@ export function CustomWorkspace({
       {tabId === "topic-title" ? (
         <TopicTitlePanel visible={visible} />
       ) : null}
-      {tabId === "meme" ? <MemePanel visible={visible} /> : null}
+      {tabId === "meme" ? (
+        <MemePanel key="meme" visible={visible} kind="image" />
+      ) : null}
+      {tabId === "video" ? (
+        <MemePanel key="video" visible={visible} kind="video" />
+      ) : null}
       {tabId === "watermark" ? <WatermarkPanel visible={visible} /> : null}
     </section>
   );

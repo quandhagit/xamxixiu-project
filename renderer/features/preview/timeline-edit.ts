@@ -14,7 +14,8 @@ import {
 } from "../../../src/timeline/meme-combo";
 import {
   canMoveClipOnPreview,
-  clampClipAxis
+  clampClipAxis,
+  clampClipScale
 } from "../../../src/timeline/clip-position";
 import {
   packTimelineScenes,
@@ -28,6 +29,7 @@ import {
   placeCustomClip,
   CUSTOM_MIN_DURATION
 } from "../../../src/timeline/custom-overlay";
+import { clampBackgroundStart } from "../../../src/timeline/background-start";
 import {
   clampImageEffectStyle,
   type ImageEffectStyle
@@ -202,6 +204,53 @@ export function setClipFades(
   return next;
 }
 
+export function setClipVolume(
+  project: TimelineProject,
+  clipId: string,
+  volume: number
+): TimelineProject {
+  const next = cloneTimelineProject(project);
+  const clip = next.clips.find((item) => item.id === clipId);
+  if (!clip) {
+    return project;
+  }
+  const numeric = Number(volume);
+  clip.volume = roundTime(
+    Math.max(0, Math.min(1, Number.isFinite(numeric) ? numeric : 0))
+  );
+  return next;
+}
+
+/** Move where the background video starts playing; clamped to the video length. */
+export function setBackgroundStart(
+  project: TimelineProject,
+  seconds: number,
+  /** Real video length when known (older projects stored the timeline length). */
+  measuredSourceDuration?: number
+): TimelineProject {
+  const current = project.clips.find((item) => item.trackId === "background");
+  if (!current) {
+    return project;
+  }
+  const sourceDuration =
+    measuredSourceDuration && measuredSourceDuration > 0
+      ? roundTime(measuredSourceDuration)
+      : current.sourceDuration;
+  const value = roundTime(
+    clampBackgroundStart(Number(seconds), sourceDuration)
+  );
+  if (value === current.trimIn && sourceDuration === current.sourceDuration) {
+    return project;
+  }
+  const next = cloneTimelineProject(project);
+  const clip = next.clips.find((item) => item.trackId === "background");
+  if (clip) {
+    clip.trimIn = value;
+    clip.sourceDuration = sourceDuration;
+  }
+  return next;
+}
+
 export function setClipAnimationDuration(
   project: TimelineProject,
   clipId: string,
@@ -327,7 +376,7 @@ export function setClipScale(
   if (!clip) {
     return project;
   }
-  clip.scale = Math.max(0.2, Math.min(1.2, scale));
+  clip.scale = roundTime(clampClipScale(scale, clip.scale ?? 1));
   return next;
 }
 

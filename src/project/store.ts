@@ -438,6 +438,13 @@ export class ProjectStore {
         ) {
           throw new Error(`Unknown ${type} asset: ${id}`);
         }
+        if (
+          key === "backgroundAssetId" &&
+          (analysis.backgroundAssetId ?? null) !== (id ?? null)
+        ) {
+          // A new background gets a fresh start on the next rebuild.
+          analysis.backgroundStart = null;
+        }
         analysis[key] = id ?? null;
       }
       if ("topicMemeId" in selections) {
@@ -606,10 +613,12 @@ export class ProjectStore {
   ): Promise<ProjectState> {
     await this.ensureAnalysis(projectId);
     const directory = this.getProjectDirectory(projectId);
-    const overlayDefaults = overlayStyleDefaultsFromSettings(
-      await loadSettings()
-    );
-    const timeline = await buildTimeline(directory, overlayDefaults);
+    const settings = await loadSettings();
+    const overlayDefaults = overlayStyleDefaultsFromSettings(settings);
+    const timeline = await buildTimeline(directory, overlayDefaults, {
+      randomBackgroundStart: settings.backgroundRandomStart
+    });
+    await this.lockBackgroundStart(directory, timeline);
     await atomicWriteJson(
       path.join(directory, "timeline.json"),
       timeline
@@ -626,6 +635,47 @@ export class ProjectStore {
       throw new Error(`Project could not be loaded: ${projectId}`);
     }
     return project;
+  }
+
+  /** Save the start picked on the first build so later rebuilds reuse it. */
+  private async lockBackgroundStart(
+    directory: string,
+    timeline: VideoTimeline
+  ): Promise<void> {
+    if (!timeline.backgroundFile) {
+      return;
+    }
+    const analysisFile = path.join(directory, "analysis.json");
+    const analysis = await readJson<ThreadAnalysis>(analysisFile);
+    if (!analysis || typeof analysis.backgroundStart === "number") {
+      return;
+    }
+    analysis.backgroundStart = timeline.backgroundStart ?? 0;
+    await atomicWriteJson(analysisFile, analysis);
+  }
+
+  private async saveBackgroundStart(
+    directory: string,
+    previous: TimelineProject | undefined,
+    next: TimelineProject
+  ): Promise<void> {
+    const clip = next.clips.find((item) => item.trackId === "background");
+    if (!clip) {
+      return;
+    }
+    const prior = previous?.clips.find(
+      (item) => item.trackId === "background"
+    );
+    if (prior && prior.trimIn === clip.trimIn) {
+      return;
+    }
+    const analysisFile = path.join(directory, "analysis.json");
+    const analysis = await readJson<ThreadAnalysis>(analysisFile);
+    if (!analysis || analysis.backgroundStart === clip.trimIn) {
+      return;
+    }
+    analysis.backgroundStart = clip.trimIn;
+    await atomicWriteJson(analysisFile, analysis);
   }
 
   private async readTimelineProject(
@@ -660,6 +710,7 @@ export class ProjectStore {
       path.join(directory, "timeline-project.json"),
       timelineProject
     );
+    await this.saveBackgroundStart(directory, previous, timelineProject);
     if (comboStampNeeded(previous, timelineProject)) {
       const reactionsFile = path.join(directory, "reactions.json");
       const reactions = await readJson<MatchedReaction[]>(reactionsFile);

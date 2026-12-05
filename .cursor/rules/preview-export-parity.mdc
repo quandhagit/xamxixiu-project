@@ -1,0 +1,39 @@
+---
+description: Preview and export must match clip-for-clip (volume, mute, layout, timing)
+alwaysApply: true
+---
+
+# Preview === export
+
+What you hear/see in `HyperframesPlayer` is the contract. MP4 export must match it.
+
+Source of truth is `TimelineProject.clips[]`. Preview, Hyperframes HTML, and FFmpeg/CapCut specs all read the **same clip fields** — do not re-derive defaults from `VideoTimeline` while ignoring editor state.
+
+## Must copy from each clip
+
+- `volume` (linear 0–1), including music below 1 and background unmuted above 0
+- mute via `clipMutesVideoElement` (volume, not a hardcoded background mute)
+- `start`, `duration`, `trimIn`, `fadeIn`/`fadeOut` (visual only)
+- `x`, `y`, `scale`, motion/combo, file path
+
+```ts
+// BAD — export ignores editor volume
+volume: MUSIC_VOLUME
+volume: 1
+applyTimelineProjectLayout skips track.type === "audio"
+
+// GOOD — same field preview uses
+media.volume = clip.volume
+item.volume = clip.volume
+data-volume="${clip.volume}"
+```
+
+## Do not split the pipeline
+
+- Keep `src/hyperframes/compile.ts` and `renderer/features/preview/compile-hyperframes.ts` behavior identical, or share one module.
+- `getPreviewAudioTracks` is legacy; live preview is `HyperframesPlayer` + `TimelineProject`.
+- If a field is editable in `ClipFadePanel` / timeline, export must honor it. If export cannot, do not expose the control.
+
+## Tests
+
+When changing volume, mute, layout, or timing: assert preview player, compile HTML, and FFmpeg `audioFilters` / spec items all receive `clip.volume` (or the same mute). A preview-only change is a bug.

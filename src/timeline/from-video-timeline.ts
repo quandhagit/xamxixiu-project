@@ -74,6 +74,32 @@ function makeClip(
   };
 }
 
+function preserveClipVolumes(
+  next: TimelineClip[],
+  previous: TimelineClip[]
+): TimelineClip[] {
+  if (previous.length === 0) {
+    return next;
+  }
+  return next.map((clip) => {
+    const prior =
+      previous.find((item) => item.id === clip.id) ??
+      previous.find(
+        (item) =>
+          item.trackId === clip.trackId &&
+          item.commentIndex === clip.commentIndex &&
+          item.file === clip.file
+      );
+    if (!prior || prior.volume === clip.volume) {
+      return clip;
+    }
+    return {
+      ...clip,
+      volume: prior.volume
+    };
+  });
+}
+
 function preserveImageEffects(
   next: TimelineClip[],
   previous: TimelineClip[]
@@ -122,7 +148,10 @@ export function videoTimelineToProject(
       duration: Math.max(timeline.totalDuration, 1),
       file: timeline.backgroundFile,
       label: "Background",
-      trimIn: timeline.backgroundStart ?? 0
+      trimIn: timeline.backgroundStart ?? 0,
+      ...(timeline.backgroundSourceDuration
+        ? { sourceDuration: timeline.backgroundSourceDuration }
+        : {})
     }));
   }
 
@@ -255,12 +284,16 @@ export function videoTimelineToProject(
     previous?.clips ?? [],
     previous
   );
+  const withVolumes = preserveClipVolumes(
+    withCustom,
+    previous?.clips ?? []
+  );
 
   return recomputeTotalDuration({
     version: 1,
     canvas: timeline.canvas,
     totalDuration: timeline.totalDuration,
-    clips: withCustom,
+    clips: withVolumes,
     backgroundStart: timeline.backgroundStart,
     settings: previous?.settings ?? { ...DEFAULT_AUTO_FORMAT }
   });

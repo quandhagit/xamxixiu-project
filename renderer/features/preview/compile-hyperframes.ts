@@ -29,6 +29,7 @@ import {
   DEFAULT_FLY_UP_DURATION,
   ZOOM_IN_FROM
 } from "../../../src/timeline/clip-motion";
+import { overlayFontFaceCss } from "../../../src/overlay-fonts";
 import {
   clampWatermarkStyle,
   watermarkCssText,
@@ -240,6 +241,13 @@ function gsapFades(
         `tl.fromTo("#${cssEscape(clip.id)}", { scale: ${ZOOM_IN_FROM}, xPercent: -50, yPercent: -50 }, { scale: 1, xPercent: -50, yPercent: -50, duration: ${duration} }, ${clip.start});`
       );
     }
+    if (motion === "shake" && duration > 0) {
+      const beat = duration / 8;
+      const amplitude = Math.round(canvasWidth * 0.035);
+      lines.push(
+        `tl.fromTo("#${cssEscape(clip.id)}", { xPercent: -50, yPercent: -50, x: 0 }, { xPercent: -50, yPercent: -50, x: ${amplitude}, duration: ${beat}, repeat: 7, yoyo: true }, ${clip.start});`
+      );
+    }
     if (motion === "fade" && duration > 0) {
       lines.push(
         `tl.fromTo("#${cssEscape(clip.id)}", { opacity: 0 }, { opacity: 1, duration: ${duration} }, ${clip.start});`
@@ -321,6 +329,7 @@ export function compileTimelineProject(
       img.clip, video.clip { object-fit: contain; }
       .watermark { position: absolute; left: 0; top: 0; white-space: nowrap; pointer-events: none; }
       audio { display: none; }
+      ${overlayFontFaceCss("fonts")}
     </style>
   </head>
   <body>

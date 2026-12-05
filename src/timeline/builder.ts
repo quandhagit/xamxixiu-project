@@ -29,7 +29,7 @@ import { getTopicMemeLayout } from "./topic-layout.js";
   } from "./topic-constants.js";
 import { readMediaDuration } from "../media-duration.js";
 import { renderTopicTitleCard } from "../capcut/compile/title-card.js";
-import { randomBackgroundStart } from "./background-start.js";
+import { resolveBackgroundStart } from "./background-start.js";
 import {
   applyCombo,
   findCombo,
@@ -59,6 +59,12 @@ interface ProjectInputs {
   assets: Asset[];
   reactions: MatchedReaction[];
   overlayDefaults: OverlayStyleDefaults;
+  randomBackgroundStart: boolean;
+}
+
+export interface BuildTimelineOptions {
+  /** Pick a random start when the project has no saved background start. */
+  randomBackgroundStart?: boolean;
 }
 
 function projectPath(file: string): string {
@@ -350,7 +356,7 @@ async function createMemeOverlay(
     comboId?: string;
     comboLocked?: boolean;
     applyCombo: boolean;
-    memeDefaults: OverlayStyleDefaults["meme"];
+    memeDefaults: MemeLayoutDefaults;
   }
 ): Promise<TimelineOverlay> {
   const memeAbsolute = path.resolve(asset.file);
@@ -371,7 +377,7 @@ async function createMemeOverlay(
       { file: projectPath(asset.file) },
       combo
     ),
-    options.memeDefaults,
+    isVideo ? options.memeDefaults.video : options.memeDefaults.meme,
     { keepComboFadeIn: combo.id !== "none" }
   );
   const overlay = createOverlay(
@@ -412,6 +418,8 @@ async function createSfxOverlay(
   );
 }
 
+type MemeLayoutDefaults = Pick<OverlayStyleDefaults, "meme" | "video">;
+
 async function createPostVoiceOverlays(
   reaction: Pick<
     MatchedReaction,
@@ -425,7 +433,7 @@ async function createPostVoiceOverlays(
     | "comboLocked"
   > | undefined,
   overlayStart: number,
-  memeDefaults: OverlayStyleDefaults["meme"] = DEFAULT_OVERLAY_STYLE_DEFAULTS.meme
+  memeDefaults: MemeLayoutDefaults = DEFAULT_OVERLAY_STYLE_DEFAULTS
 ): Promise<{ overlays: TimelineOverlay[]; extraDuration: number }> {
   const overlays: TimelineOverlay[] = [];
   if (!reaction) {
@@ -499,7 +507,7 @@ async function createCommentScene(
     await createPostVoiceOverlays(
       reaction,
       audioDuration,
-      overlayDefaults.meme
+      overlayDefaults
     );
 
   return createScene(
@@ -518,7 +526,8 @@ async function createCommentScene(
 
 export async function buildTimeline(
   projectDir: string,
-  overlayDefaults: OverlayStyleDefaults = DEFAULT_OVERLAY_STYLE_DEFAULTS
+  overlayDefaults: OverlayStyleDefaults = DEFAULT_OVERLAY_STYLE_DEFAULTS,
+  options: BuildTimelineOptions = {}
 ): Promise<VideoTimeline> {
   const threadPath = path.join(
     projectDir,
@@ -564,7 +573,8 @@ export async function buildTimeline(
     reactions: await readJson<MatchedReaction[]>(
       reactionsPath
     ),
-    overlayDefaults
+    overlayDefaults,
+    randomBackgroundStart: options.randomBackgroundStart ?? true
   };
 
   const topicImage = path.join(
@@ -708,7 +718,7 @@ export async function buildTimeline(
       }
       : undefined,
     topicAudioStart + topicDuration,
-    inputs.overlayDefaults.meme
+    inputs.overlayDefaults
   );
   topicOverlays.push(...topicPostOverlays.overlays);
   if (hasTopicIntro) {
@@ -819,15 +829,19 @@ export async function buildTimeline(
     );
   const backgroundFile = backgroundAsset?.file;
   let backgroundStart = 0;
+  let backgroundSourceDuration: number | undefined;
   if (backgroundAsset?.mediaKind === "video" && backgroundFile) {
     try {
-      const sourceDuration = await readMediaDuration(backgroundFile);
-      backgroundStart = randomBackgroundStart(
-        sourceDuration,
-        totalDuration
-      );
+      backgroundSourceDuration = await readMediaDuration(backgroundFile);
+      backgroundStart = resolveBackgroundStart({
+        saved: inputs.analysis.backgroundStart,
+        sourceDuration: backgroundSourceDuration,
+        totalDuration,
+        random: inputs.randomBackgroundStart
+      });
     } catch {
       backgroundStart = 0;
+      backgroundSourceDuration = undefined;
     }
   }
   const musicFile = (
@@ -858,8 +872,9 @@ export async function buildTimeline(
         backgroundFile: projectPath(
           backgroundFile
         ),
-        ...(backgroundStart > 0
-          ? { backgroundStart }
+        backgroundStart,
+        ...(backgroundSourceDuration && backgroundSourceDuration > 0
+          ? { backgroundSourceDuration }
           : {})
       }
       : {}),

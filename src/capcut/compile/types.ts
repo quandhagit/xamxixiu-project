@@ -11,6 +11,7 @@ export interface CompileItem {
   x?: number;
   y?: number;
   fadeIn?: number;
+  fadeOut?: number;
   flyUp?: boolean;
   animationDuration?: number;
   entrance?: string;

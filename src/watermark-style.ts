@@ -1,15 +1,8 @@
-const WATERMARK_FONTS = [
-  "Roboto, Arial, sans-serif",
-  "Arial, sans-serif",
-  '"Segoe UI", sans-serif',
-  '"Times New Roman", Times, serif',
-  "Georgia, serif",
-  "Verdana, sans-serif",
-  "Tahoma, sans-serif",
-  "Impact, sans-serif"
-] as const;
+import { OVERLAY_FONTS } from "./overlay-fonts.js";
 
-const FONT_VALUES = new Set<string>(WATERMARK_FONTS);
+const FONT_VALUES = new Set<string>(
+  OVERLAY_FONTS.map((font) => font.css)
+);
 
 const OVERLAY_CANVAS_PX_SCALE = 16 / 9;
 

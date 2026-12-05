@@ -2,6 +2,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import sharp from "sharp";
 import {
+  outlineText,
+  resolveOverlayFontFile
+} from "./overlay-font-render.js";
+import {
   clampWatermarkStyle,
   watermarkTextSize,
   type WatermarkStyle
@@ -32,19 +36,30 @@ export async function renderWatermarkPng(
 }> {
   const clamped = clampWatermarkStyle(style);
   const size = watermarkTextSize(clamped);
-  const width = even(size.width);
-  const height = even(size.height);
-  const baseline = size.fontSize * 0.92;
-  const svg = `
-    <svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
-      <text
+  const fontFile = resolveOverlayFontFile(clamped.fontFamily);
+  const outlined = fontFile
+    ? outlineText(clamped.text, fontFile, size.fontSize)
+    : undefined;
+  const width = even(Math.max(size.width, outlined?.width ?? 0));
+  const height = even(
+    Math.max(
+      size.height,
+      outlined ? outlined.ascent + outlined.descent : 0
+    )
+  );
+  const markup = outlined?.d
+    ? `<path d="${escapeXml(outlined.d)}" transform="translate(0 ${Math.round(outlined.ascent * 100) / 100})" fill="${clamped.color}"/>`
+    : `<text
         x="0"
-        y="${baseline}"
+        y="${size.fontSize * 0.92}"
         font-family="${escapeXml(clamped.fontFamily)}"
         font-size="${size.fontSize}px"
         font-weight="700"
         fill="${clamped.color}"
-      >${escapeXml(clamped.text)}</text>
+      >${escapeXml(clamped.text)}</text>`;
+  const svg = `
+    <svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
+      ${markup}
     </svg>
   `;
 

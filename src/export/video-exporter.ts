@@ -81,7 +81,7 @@ interface SizedLayer {
 export interface VisualFilterLayer {
   item: Pick<
     CompileItem,
-    "start" | "duration" | "opacity" | "entrance" | "animationDuration"
+    "start" | "duration" | "opacity" | "entrance" | "animationDuration" | "fadeIn" | "fadeOut"
   >;
   width: number;
   height: number;
@@ -221,22 +221,31 @@ export function matchExportClip(
       (clip) => clip.trackId === "title-card" || clip.kind === "title"
     );
   }
+  if (item.ref === "music") {
+    return project.clips.find((clip) => clip.trackId === "music");
+  }
+  if (item.ref === "background") {
+    return project.clips.find((clip) => clip.trackId === "background");
+  }
+  if (item.ref === "topic-title-voice") {
+    return project.clips.find((clip) => clip.id === "topic-title-voice");
+  }
+  if (item.ref === "topic-open-sfx") {
+    return project.clips.find((clip) => clip.id === "topic-open-sfx");
+  }
   if (!item.path) {
     return undefined;
   }
   const key = assetBasename(item.path);
-  const visual = project.clips.filter(
-    (clip) =>
-      clip.kind !== "audio" &&
-      clip.trackId !== "background" &&
-      assetBasename(clip.file) === key
+  const matches = project.clips.filter(
+    (clip) => assetBasename(clip.file) === key
   );
-  if (visual.length <= 1) {
-    return visual[0];
+  if (matches.length <= 1) {
+    return matches[0];
   }
   return (
-    visual.find((clip) => Math.abs(clip.start - item.start) < 0.08) ??
-    visual[0]
+    matches.find((clip) => Math.abs(clip.start - item.start) < 0.08) ??
+    matches[0]
   );
 }
 
@@ -248,12 +257,20 @@ export function applyTimelineProjectLayout(
     return spec;
   }
   for (const track of spec.tracks) {
-    if (track.type === "audio" || track.name === "background") {
-      continue;
-    }
     for (const item of track.items) {
       const clip = matchExportClip(project, item);
       if (!clip) {
+        continue;
+      }
+      if (Number.isFinite(clip.volume)) {
+        item.volume = clip.volume;
+      }
+      item.start = clip.start;
+      item.duration = clip.duration;
+      item.sourceStart = clip.trimIn;
+      item.fadeIn = clip.fadeIn;
+      item.fadeOut = clip.fadeOut;
+      if (track.type === "audio" || track.name === "background") {
         continue;
       }
       if (clip.x !== undefined) {
@@ -269,9 +286,8 @@ export function applyTimelineProjectLayout(
             : clip.scale;
       }
       item.flyUp = clipUsesFlyUp(clip);
-      if (item.flyUp) {
-        item.animationDuration =
-          clip.animationDuration ?? item.animationDuration;
+      if (clip.animationDuration !== undefined) {
+        item.animationDuration = clip.animationDuration;
       }
     }
   }
@@ -548,8 +564,18 @@ export function visualFilters(
       `colorchannelmixer=aa=${layer.item.opacity}`
     );
   }
+  const clipFadeIn = layer.item.fadeIn ?? 0;
+  const clipFadeOut = layer.item.fadeOut ?? 0;
   if (entrance && imageEffectUsesFade(entrance as ImageEffectStyle["entrance"])) {
     parts.push(`fade=t=in:st=0:d=${seconds(motionDuration)}`);
+  } else if (clipFadeIn > 0) {
+    parts.push(`fade=t=in:st=0:d=${seconds(clipFadeIn)}`);
+  }
+  if (clipFadeOut > 0) {
+    const fadeOutStart = Math.max(0, layer.item.duration - clipFadeOut);
+    parts.push(
+      `fade=t=out:st=${seconds(fadeOutStart)}:d=${seconds(clipFadeOut)}`
+    );
   }
   if (layer.item.start > 0) {
     parts.push(`setpts=PTS+${start}/TB`);
@@ -670,8 +696,9 @@ function overlayYExpression(
 }
 
 function audioFilters(item: CompileItem): string {
+  const trimStart = item.sourceStart ?? 0;
   const parts = [
-    `atrim=0:${seconds(item.duration)}`,
+    `atrim=${seconds(trimStart)}:${seconds(trimStart + item.duration)}`,
     "asetpts=PTS-STARTPTS",
     "aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo"
   ];
@@ -784,28 +811,39 @@ async function buildGraph(
                 "-t",
                 seconds(duration)
               ];
-        visualJobs.push(Promise.resolve({
-          item: {
-            ...item,
-            scale: undefined,
+        visualJobs.push((async () => {
+          const native = item.type === "video"
+            ? await probeMedia(item.path as string)
+            : { hasAudio: false };
+          return {
+            item: {
+              ...item,
+              scale: undefined,
+              x: 0,
+              y: 0
+            },
+            extraArgs,
+            file: item.path as string,
+            width: spec.width,
+            height: spec.height,
             x: 0,
-            y: 0
-          },
-          extraArgs,
-          file: item.path,
-          width: spec.width,
-          height: spec.height,
-          x: 0,
-          y: 0,
-          preScaled: false,
-          attachAudio: false
-        }));
+            y: 0,
+            preScaled: false,
+            attachAudio:
+              item.type === "video" &&
+              native.hasAudio &&
+              (item.volume ?? 0) > 0
+          };
+        })());
         continue;
       }
       const animated = isAnimatedVisual(item.path as string) ||
         item.type === "video";
       const extraArgs = animated
         ? [
+            ...((item.sourceStart ?? 0) > 0
+              ? ["-ss", seconds(item.sourceStart ?? 0)]
+              : []),
             "-stream_loop",
             "-1",
             "-t",
@@ -894,7 +932,10 @@ async function buildGraph(
           height,
           ...position,
           preScaled: isPhoto,
-          attachAudio: item.type === "video" && native.hasAudio
+          attachAudio:
+            item.type === "video" &&
+            native.hasAudio &&
+            (item.volume ?? 1) > 0
         };
       })());
     }
@@ -908,10 +949,7 @@ async function buildGraph(
     );
     if (prepared.attachAudio) {
       audioItems.push({
-        item: {
-          ...prepared.item,
-          volume: 1
-        },
+        item: prepared.item,
         input
       });
     }

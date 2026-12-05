@@ -55,6 +55,8 @@ import {
   removeClip as removeEditorClip,
   setClipFades,
   setClipImageEffect,
+  setBackgroundStart,
+  setClipVolume,
   setClipPosition,
   setClipSfxOffset,
   splitClip,
@@ -84,6 +86,9 @@ import {
   createSpikeTimelineProject
 } from "../src/hyperframes/compile";
 import {
+  compileTimelineProject as compilePreviewProject
+} from "../renderer/features/preview/compile-hyperframes";
+import {
   addBeepClip,
   createBeepWav,
   DEFAULT_BEEP_DURATION,
@@ -103,6 +108,18 @@ import {
 } from "../src/timeline/clip-motion";
 import { videoTimelineToProject } from "../src/timeline/from-video-timeline";
 import {
+  BACKGROUND_END_MARGIN,
+  clampBackgroundStart,
+  resolveBackgroundStart
+} from "../src/timeline/background-start";
+import {
+  backgroundPickerMaxStart,
+  backgroundWindow,
+  formatPickerTime,
+  startAfterDrag,
+  startFromStripClick
+} from "../renderer/features/preview/background-start-picker";
+import {
   addCustomOverlay,
   clampClipToSceneWindow,
   customAddLabel,
@@ -118,6 +135,7 @@ import {
 import {
   clipMutesVideoElement,
   cloneTimelineProject,
+  defaultClipVolume,
   createEmptyTimelineProject,
   DEFAULT_AUTO_FORMAT,
   roundTime,
@@ -138,8 +156,12 @@ import {
 } from "../src/timeline/meme-combo";
 import {
   canMoveClipOnPreview,
+  canResizeClipOnPreview,
   clampClipAxis,
+  clampClipScale,
+  CLIP_SCALE_LIMITS,
   clipPositionFromPointer,
+  clipScaleFromCornerDrag,
   overlayRestLeftPercent,
   overlayRestTopPercent
 } from "../src/timeline/clip-position";
@@ -149,6 +171,7 @@ import {
   clampMemeDefaultStyle,
   DEFAULT_MEME_STYLE,
   DEFAULT_OVERLAY_STYLE_DEFAULTS,
+  MEME_STYLE_LIMITS,
   overlayStyleDefaultsFromSettings
 } from "../src/meme-style";
 import {
@@ -216,6 +239,7 @@ import { mediaType } from "../src/capcut/compile/spec-builder";
 import {
   applyImageEffectToSpec,
   applyTimelineProjectLayout,
+  matchExportClip,
   isAnimatedVisual,
   overlayKeepAnchorExpr,
   overlayPixelFormat,
@@ -238,6 +262,8 @@ import {
   clipCanRemove,
   clipChooseLabel,
   clipHasAssetPickerTarget,
+  clipHasFadeControl,
+  clipHasVolumeControl,
   clipOpensAssetPicker,
   clipPointerIntent,
   findTrackClip,
@@ -269,9 +295,11 @@ import {
 } from "../renderer/features/preview/preview-timeline";
 import {
   sampleWaveformPeaks,
+  WAVEFORM_LOUDNESS_REF,
   waveformBarCount,
   waveformBarHeightPercent,
-  waveformBucketCount
+  waveformBucketCount,
+  waveformPeaksFromSamples
 } from "../renderer/features/preview/waveform";
 import {
   isPreviewFullscreen,
@@ -314,6 +342,11 @@ import {
   topicTitleDisplayScale,
   topicTitleExportScale
 } from "../src/topic-title-style";
+import { OVERLAY_FONTS } from "../src/overlay-fonts";
+import {
+  outlineText,
+  resolveOverlayFontFile
+} from "../src/overlay-font-render";
 import {
   APP_VIEW_HREF,
   APP_VIEWS,
@@ -459,6 +492,49 @@ function analysis(
     ],
     ...extras
   };
+}
+
+function clipAttrMap(
+  html: string,
+  attr: string
+): Record<string, string> {
+  const map: Record<string, string> = {};
+  const pattern = new RegExp(
+    `id="([^"]+)"[^>]*${attr}="([^"]*)"`,
+    "g"
+  );
+  for (const match of html.matchAll(pattern)) {
+    map[match[1]] = match[2];
+  }
+  return map;
+}
+
+function clipMutedMap(html: string): Record<string, boolean> {
+  const map: Record<string, boolean> = {};
+  const pattern = /<(audio|video)\b[^>]*\sid="([^"]+)"[^>]*>/g;
+  for (const match of html.matchAll(pattern)) {
+    map[match[2]] = /\smuted(?:\s|>)/.test(match[0]);
+  }
+  return map;
+}
+
+function clipTagMap(html: string): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const match of html.matchAll(
+    /<(?:audio|video|img|div)\b[^>]*\sclass="clip"[^>]*>/g
+  )) {
+    const id = match[0].match(/\sid="([^"]+)"/)?.[1];
+    if (id) {
+      map[id] = match[0];
+    }
+  }
+  return map;
+}
+
+function gsapClipTweens(html: string): string[] {
+  return [...html.matchAll(/tl\.(?:fromTo|to)\("#([^"]+)"[^;]*;/g)]
+    .filter((match) => match[1] !== "watermark")
+    .map((match) => match[0].trim());
 }
 
 function asset(partial: Partial<Asset> & Pick<Asset, "id" | "type" | "mediaKind">): Asset {
@@ -1199,6 +1275,17 @@ describe("topic title style", () => {
     assert.equal(DEFAULT_TOPIC_TITLE_STYLE.fontSize, 24);
     assert.equal(DEFAULT_TOPIC_TITLE_STYLE.color, "#ffffff");
     assert.equal(DEFAULT_TOPIC_TITLE_STYLE.background, "#000000");
+    assert.ok(OVERLAY_FONTS.length >= 40);
+    const vietnamese = OVERLAY_FONTS.find(
+      (font) => font.family === "Be Vietnam Pro"
+    );
+    assert.ok(vietnamese?.file);
+    const fontFile = resolveOverlayFontFile(vietnamese.css);
+    assert.ok(fontFile);
+    const outlined = outlineText("Tiếng Việt ạ đ ơ", fontFile, 64);
+    assert.ok(outlined);
+    assert.ok(outlined.width > 100);
+    assert.match(outlined.d, /[MLCQZ]/i);
     assert.deepEqual(
       clampTopicTitleStyle({
         background: "#fff",
@@ -1554,6 +1641,89 @@ describe("topic title style", () => {
     assert.equal(meme?.animationDuration, 0.5);
   });
 
+  it("copies editor clip volume into ffmpeg audio and video items", () => {
+    const project = createSpikeTimelineProject();
+    const music = project.clips.find((clip) => clip.trackId === "music");
+    const voice = project.clips.find((clip) => clip.trackId === "voice");
+    const video = project.clips.find((clip) => clip.trackId === "video");
+    const background = project.clips.find((clip) => clip.trackId === "background");
+    assert.ok(music && voice && video && background);
+    music.volume = 0.4;
+    voice.volume = 0.7;
+    video.volume = 0.3;
+    background.volume = 0.5;
+    const spec = applyTimelineProjectLayout(
+      {
+        name: "test",
+        width: 1080,
+        height: 1920,
+        fps: 30,
+        ratio: "9:16",
+        tracks: [
+          {
+            type: "audio",
+            name: "music",
+            items: [{
+              start: 0,
+              duration: 8,
+              path: "D:/tmp/music.mp3",
+              ref: "music",
+              volume: 0.2512
+            }]
+          },
+          {
+            type: "audio",
+            name: "voice",
+            items: [{
+              start: 0.3,
+              duration: 4.5,
+              path: "D:/tmp/voice.mp3",
+              ref: "voice-comment-0"
+            }]
+          },
+          {
+            type: "video",
+            name: "overlays",
+            items: [{
+              start: 4.8,
+              duration: 1.6,
+              path: "D:/tmp/meme-a.mp4",
+              ref: "overlay-comment-0-0",
+              type: "video"
+            }]
+          },
+          {
+            type: "video",
+            name: "background",
+            items: [{
+              start: 0,
+              duration: 8,
+              path: "D:/tmp/bg.mp4",
+              ref: "background",
+              type: "video",
+              volume: 0
+            }]
+          }
+        ]
+      },
+      project
+    );
+    assert.equal(spec.tracks[0]?.items[0]?.volume, 0.4);
+    assert.equal(spec.tracks[1]?.items[0]?.volume, 0.7);
+    assert.equal(spec.tracks[2]?.items[0]?.volume, 0.3);
+    assert.equal(spec.tracks[3]?.items[0]?.volume, 0.5);
+    assert.equal(
+      matchExportClip(project, { start: 0, duration: 8, ref: "music" })?.id,
+      "music"
+    );
+    const exporter = readFileSync(
+      path.join(repoRoot, "src/export/video-exporter.ts"),
+      "utf8"
+    );
+    assert.match(exporter, /item\.volume = clip\.volume/);
+    assert.doesNotMatch(exporter, /volume: 1\s*\n\s*\}/);
+  });
+
   it("paints form px as CSS px at fullscreen while sharing the 1080 canvas", () => {
     const dockedWidth = 270;
     const fullscreenWidth = previewFullscreenFrameWidth(1920, 1080);
@@ -1754,7 +1924,7 @@ describe("meme default style", () => {
       {
         x: 1,
         y: -1,
-        scale: 0.2,
+        scale: 0.1,
         fadeIn: 0
       }
     );
@@ -1762,13 +1932,13 @@ describe("meme default style", () => {
       clampMemeDefaultStyle({
         x: 0.25,
         y: -0.4,
-        scale: 2,
+        scale: 5,
         fadeIn: 9
       }),
       {
         x: 0.25,
         y: -0.4,
-        scale: 1.2,
+        scale: 2,
         fadeIn: 5
       }
     );
@@ -1789,22 +1959,29 @@ describe("meme default style", () => {
     assert.doesNotMatch(tabs, /id: "images"/);
     assert.match(tabs, /id: "watermark"/);
     assert.match(tabs, /Watermark/);
-    assert.match(workspace, /meme: next/);
+    assert.match(tabs, /id: "video"/);
+    assert.match(workspace, /\[copy\.settingsKey\]: next/);
+    assert.match(workspace, /settingsKey: "meme"/);
+    assert.match(workspace, /settingsKey: "videoMeme"/);
     assert.match(workspace, /MEME_STYLE_CHANGED/);
+    assert.match(workspace, /VIDEO_MEME_STYLE_CHANGED/);
+    assert.match(workspace, /kind="video"/);
+    assert.match(workspace, /<ResizeHandles/);
     assert.match(workspace, /IMAGE_EFFECT_CHANGED/);
     assert.match(workspace, /WATERMARK_STYLE_CHANGED/);
     assert.match(workspace, /id="image-entrance"/);
     assert.match(workspace, /id="watermark-text"/);
-    assert.match(workspace, /id="meme-x"/);
-    assert.match(workspace, /id="meme-y"/);
-    assert.match(workspace, /id="meme-scale"/);
-    assert.match(workspace, /id="meme-fade-in"/);
+    assert.match(workspace, /idPrefix: "meme"/);
+    assert.match(workspace, /\$\{copy\.idPrefix\}-x/);
+    assert.match(workspace, /\$\{copy\.idPrefix\}-y/);
+    assert.match(workspace, /\$\{copy\.idPrefix\}-scale/);
+    assert.match(workspace, /\$\{copy\.idPrefix\}-fade-in/);
     assert.match(workspace, /overlayRestLeftPercent\(style\.x\)/);
     assert.match(workspace, /overlayRestTopPercent\(style\.y\)/);
     assert.match(workspace, /listAssets/);
     assert.match(workspace, /getAssetPreview/);
     assert.match(workspace, /pickPreviewMeme/);
-    assert.match(workspace, /alt="Preview meme"/);
+    assert.match(workspace, /alt: "Preview meme"/);
   });
 
   it("picks a sample library image for the meme preview", () => {
@@ -1839,6 +2016,8 @@ describe("meme default style", () => {
     assert.equal(pickPreviewMeme([video, other, angry])?.id, "angry-sample");
     assert.equal(pickPreviewMeme([video, other])?.id, "laughing-01");
     assert.equal(pickPreviewMeme([video]), undefined);
+    assert.equal(pickPreviewMeme([video, other, happy], "video"), video);
+    assert.equal(pickPreviewMeme([other, happy], "video"), undefined);
   });
 
   it("applies custom layout to none combos and keeps punch fade in", () => {
@@ -2288,6 +2467,24 @@ describe("image entrance effect", () => {
     assert.equal(kept?.animation, "pop");
     assert.equal(kept?.animationDuration, 0.22);
 
+    const music = built.clips.find((item) => item.trackId === "music");
+    const background = built.clips.find((item) => item.trackId === "background");
+    assert.ok(music);
+    assert.ok(background);
+    assert.equal(background.volume, 0);
+    assert.equal(music.volume, 0.2512);
+    music.volume = 0.8;
+    background.volume = 0.35;
+    const withVolume = videoTimelineToProject(source, built);
+    assert.equal(
+      withVolume.clips.find((item) => item.id === music.id)?.volume,
+      0.8
+    );
+    assert.equal(
+      withVolume.clips.find((item) => item.id === background.id)?.volume,
+      0.35
+    );
+
     const workspace = readFileSync(
       path.join(repoRoot, "renderer/features/preview/TimelineWorkspace.tsx"),
       "utf8"
@@ -2412,8 +2609,26 @@ describe("timeline tracks", () => {
     assert.equal(waveformBucketCount(1), 240);
     assert.equal(waveformBucketCount(60), 1920);
     assert.equal(waveformBucketCount(400), 8192);
-    assert.equal(waveformBarHeightPercent(0), 14);
-    assert.equal(waveformBarHeightPercent(1), 96);
+    assert.equal(WAVEFORM_LOUDNESS_REF, 0.15);
+    assert.equal(waveformBarHeightPercent(0), 8);
+    assert.equal(waveformBarHeightPercent(WAVEFORM_LOUDNESS_REF), 80);
+    assert.equal(waveformBarHeightPercent(1), 80);
+    assert.equal(waveformBarHeightPercent(0.4, 0.25), 56);
+    assert.equal(waveformBarHeightPercent(0.08, 0.25), 17.6);
+    assert.equal(waveformBarHeightPercent(1, 0), 0);
+    assert.equal(waveformBarHeightPercent(0, 0.25), 8);
+    const waveformSource = readFileSync(
+      path.join(repoRoot, "renderer/features/preview/waveform.ts"),
+      "utf8"
+    );
+    assert.match(waveformSource, /waveformPeaksFromSamples/);
+    assert.match(waveformSource, /\(peak \/ maxPeak\) \* rms/);
+    const quiet = waveformPeaksFromSamples([0.1, 0.5, 0.1, 0.5], 4);
+    const loud = waveformPeaksFromSamples([0.4, 1, 0.4, 1], 4);
+    assert.equal(quiet.length, 4);
+    assert.ok((quiet[0] ?? 0) < (quiet[1] ?? 0));
+    assert.ok((quiet[1] ?? 0) < (loud[1] ?? 0));
+    assert.ok((loud[0] ?? 0) < (loud[1] ?? 0));
     assert.equal(isAudioTrack("voice"), true);
     assert.equal(isAudioTrack("sfx"), true);
     assert.equal(isAudioTrack("beep"), true);
@@ -2422,12 +2637,35 @@ describe("timeline tracks", () => {
     assert.equal(isAudioTrack("video"), false);
     assert.equal(isAudioTrack("images"), false);
     assert.equal(isAudioTrack("background"), false);
+    assert.equal(clipHasVolumeControl({ trackId: "voice" }), true);
+    assert.equal(clipHasVolumeControl({ trackId: "sfx" }), true);
+    assert.equal(clipHasVolumeControl({ trackId: "beep" }), true);
+    assert.equal(clipHasVolumeControl({ trackId: "music" }), true);
+    assert.equal(clipHasVolumeControl({ trackId: "video" }), true);
+    assert.equal(clipHasVolumeControl({ trackId: "background" }), true);
+    assert.equal(clipHasVolumeControl({ trackId: "meme" }), false);
+    assert.equal(clipHasVolumeControl({ trackId: "images" }), false);
+    assert.equal(clipHasVolumeControl({ trackId: "title-card" }), false);
+    assert.equal(clipHasVolumeControl({ trackId: "watermark" }), false);
+    assert.equal(clipHasFadeControl({ trackId: "voice" }), false);
+    assert.equal(clipHasFadeControl({ trackId: "sfx" }), false);
+    assert.equal(clipHasFadeControl({ trackId: "beep" }), false);
+    assert.equal(clipHasFadeControl({ trackId: "music" }), false);
+    assert.equal(clipHasFadeControl({ trackId: "video" }), true);
+    assert.equal(clipHasFadeControl({ trackId: "background" }), true);
+    assert.equal(clipHasFadeControl({ trackId: "meme" }), true);
+    assert.equal(clipHasFadeControl({ trackId: "images" }), true);
+    assert.equal(defaultClipVolume("background"), 0);
+    assert.equal(defaultClipVolume("music"), 0.2512);
+    assert.equal(defaultClipVolume("voice"), 1);
+    assert.equal(defaultClipVolume("video"), 1);
     const tracksSource = readFileSync(
       path.join(repoRoot, "renderer/features/preview/TimelineTracks.tsx"),
       "utf8"
     );
     assert.match(tracksSource, /waveformBarHeightPercent/);
     assert.match(tracksSource, /flex items-end justify-between/);
+    assert.match(tracksSource, /waveformBarHeightPercent\(peak, clip\.volume/);
     assert.match(tracksSource, /isAudioTrack\(track\.id\)/);
     assert.match(tracksSource, /absolute left-1 top-0\.5/);
     assert.match(tracksSource, /\{clip\.label\}/);
@@ -2449,6 +2687,10 @@ describe("timeline tracks", () => {
     );
     assert.match(workspaceSource, /isAudioTrack\(clip\.trackId\)/);
     assert.match(workspaceSource, /waveformPeaks=\{waveformPeaks\}/);
+    assert.match(workspaceSource, /clipHasVolumeControl/);
+    assert.match(workspaceSource, /clipHasFadeControl/);
+    assert.match(workspaceSource, /setClipVolume/);
+    assert.match(workspaceSource, /Âm lượng/);
   });
 
   it("classifies video files and clip labels", () => {
@@ -2465,6 +2707,9 @@ describe("timeline tracks", () => {
     );
     assert.equal(byId.background.clips[0]?.file, "bg.mp4");
     assert.equal(byId.music.clips[0]?.editable, true);
+    assert.equal(byId.music.clips[0]?.volume, 0.2512);
+    assert.equal(byId.voice.clips[0]?.volume, 1);
+    assert.equal(byId.sfx.clips.find((clip) => clip.file === "boom.mp3")?.volume, 1);
     assert.equal(byId.images.clips.length, 2);
     assert.equal(byId.voice.clips.length, 2);
     const meme = byId.meme.clips.find((clip) => clip.file === "meme.png");
@@ -2995,6 +3240,15 @@ describe("timeline tracks", () => {
     assert.equal(fromSettings.titleX, -0.2);
     assert.equal(fromSettings.titleY, 0.3);
     assert.equal(fromSettings.meme.scale, 0.9);
+    // No videoMeme saved yet: video memes keep the shared meme layout.
+    assert.deepEqual(fromSettings.video, fromSettings.meme);
+    const split = overlayStyleDefaultsFromSettings({
+      meme: { x: 0.05, y: -0.1, scale: 0.9, fadeIn: 0.2 },
+      videoMeme: { x: -0.3, y: 0.4, scale: 1.6, fadeIn: 0 }
+    });
+    assert.equal(split.meme.scale, 0.9);
+    assert.equal(split.video.scale, 1.6);
+    assert.equal(split.video.x, -0.3);
   });
 
   it("groups topic and a comment thread into scene bands without bed tracks", () => {
@@ -3804,6 +4058,387 @@ describe("pressable card snapshot parse", () => {
   });
 });
 
+describe("preview export parity", () => {
+  function parityProject(): TimelineProject {
+    const project = createSpikeTimelineProject();
+    const music = project.clips.find((clip) => clip.trackId === "music");
+    const voice = project.clips.find((clip) => clip.trackId === "voice");
+    const video = project.clips.find((clip) => clip.trackId === "video");
+    const background = project.clips.find((clip) => clip.trackId === "background");
+    const beep = project.clips.find((clip) => clip.trackId === "beep");
+    const comment = project.clips.find((clip) => clip.trackId === "images");
+    const meme = project.clips.find((clip) => clip.id === "meme-b");
+    assert.ok(music && voice && video && background && beep && comment && meme);
+    music.volume = 0.4;
+    music.trimIn = 0.5;
+    music.duration = 7.5;
+    voice.volume = 0.7;
+    voice.trimIn = 0.1;
+    video.volume = 0.3;
+    video.x = -0.2;
+    video.y = 0.35;
+    video.scale = 0.55;
+    video.fadeIn = 0.15;
+    video.fadeOut = 0.25;
+    video.trimIn = 0.2;
+    video.animation = "slide-up";
+    video.animationDuration = 0.4;
+    background.kind = "video";
+    background.file = "spike/bg.mp4";
+    background.volume = 0.5;
+    background.trimIn = 1.2;
+    beep.volume = 0.2;
+    comment.x = 0.1;
+    comment.y = -0.2;
+    comment.scale = 0.8;
+    comment.fadeIn = 0.12;
+    comment.fadeOut = 0.18;
+    comment.animation = "zoom-in";
+    comment.animationDuration = 0.45;
+    meme.x = 0.15;
+    meme.y = 0.1;
+    meme.scale = 0.6;
+    meme.animation = "zoom-in";
+    meme.animationDuration = 0.5;
+    meme.fadeIn = 0.08;
+    meme.fadeOut = 0.22;
+    return project;
+  }
+
+  it("compiles the same clip tags, src, layout, timing, volume, mute, fades, and motion", () => {
+    const project = parityProject();
+    const previewHtml = compilePreviewProject(project);
+    const exportHtml = compileTimelineProject(project);
+    assert.deepEqual(clipTagMap(previewHtml), clipTagMap(exportHtml));
+    assert.deepEqual(gsapClipTweens(previewHtml), gsapClipTweens(exportHtml));
+    for (const attr of [
+      "data-volume",
+      "data-start",
+      "data-duration",
+      "data-media-start",
+      "src",
+      "style"
+    ] as const) {
+      assert.deepEqual(
+        clipAttrMap(previewHtml, attr),
+        clipAttrMap(exportHtml, attr)
+      );
+    }
+    assert.deepEqual(clipMutedMap(previewHtml), clipMutedMap(exportHtml));
+
+    const tags = clipTagMap(exportHtml);
+    assert.match(tags.music, /data-volume="0.4"/);
+    assert.match(tags.music, /data-media-start="0.500"/);
+    assert.match(tags.music, /data-duration="7.500"/);
+    assert.match(tags.music, /src="spike\/music.mp3"/);
+    assert.match(tags["meme-a"], /data-volume="0.3"/);
+    assert.match(tags["meme-a"], /data-media-start="0.200"/);
+    assert.match(tags["meme-a"], /left:40%/);
+    assert.match(tags["meme-a"], /top:32.5%/);
+    assert.match(tags["meme-a"], /width:55%/);
+    assert.match(tags["meme-a"], /src="spike\/meme-a.mp4"/);
+    assert.match(tags.comment, /left:55%/);
+    assert.match(tags.comment, /top:60%/);
+    assert.match(tags.comment, /width:80%/);
+    assert.match(tags["meme-b"], /width:60%/);
+    assert.equal(clipMutedMap(exportHtml)["meme-a"], false);
+    assert.equal(clipMutedMap(exportHtml).bg, false);
+    assert.ok(
+      gsapClipTweens(exportHtml).some((line) =>
+        line.includes("#meme-a") && line.includes("duration: 0.15")
+      )
+    );
+    assert.ok(
+      gsapClipTweens(exportHtml).some((line) =>
+        line.includes("#meme-a") && line.includes("duration: 0.25")
+      )
+    );
+    assert.ok(
+      gsapClipTweens(exportHtml).some((line) =>
+        line.includes("#meme-b") && line.includes("scale: 0.72")
+      )
+    );
+
+    const muted = cloneTimelineProject(project);
+    const mutedBackground = muted.clips.find((clip) => clip.trackId === "background");
+    assert.ok(mutedBackground);
+    mutedBackground.volume = 0;
+    assert.deepEqual(
+      clipTagMap(compilePreviewProject(muted)),
+      clipTagMap(compileTimelineProject(muted))
+    );
+    assert.equal(clipMutedMap(compileTimelineProject(muted)).bg, true);
+  });
+
+  it("copies every editor clip field into the ffmpeg spec the player uses", () => {
+    const project = parityProject();
+    const music = project.clips.find((clip) => clip.trackId === "music");
+    const voice = project.clips.find((clip) => clip.trackId === "voice");
+    const video = project.clips.find((clip) => clip.trackId === "video");
+    const background = project.clips.find((clip) => clip.trackId === "background");
+    const comment = project.clips.find((clip) => clip.trackId === "images");
+    const meme = project.clips.find((clip) => clip.id === "meme-b");
+    assert.ok(music && voice && video && background && comment && meme);
+
+    const spec = applyImageEffectToSpec(
+      applyTimelineProjectLayout(
+        {
+          name: "parity",
+          width: 1080,
+          height: 1920,
+          fps: 30,
+          ratio: "9:16",
+          tracks: [
+            {
+              type: "audio",
+              name: "music",
+              items: [{
+                start: 9,
+                duration: 99,
+                path: "other/music.mp3",
+                ref: "music",
+                volume: 0.2512,
+                sourceStart: 0
+              }]
+            },
+            {
+              type: "audio",
+              name: "voice",
+              items: [{
+                start: 9,
+                duration: 99,
+                path: "spike/voice.mp3",
+                ref: "voice-comment-0"
+              }]
+            },
+            {
+              type: "video",
+              name: "overlays",
+              items: [
+                {
+                  start: 9,
+                  duration: 99,
+                  path: "spike/meme-a.mp4",
+                  ref: "overlay-comment-0-0",
+                  type: "video",
+                  x: 0,
+                  y: 0,
+                  scale: 1,
+                  fadeIn: 0
+                },
+                {
+                  start: 9,
+                  duration: 99,
+                  path: "spike/meme-b.png",
+                  ref: "overlay-comment-0-1",
+                  type: "photo",
+                  x: 0,
+                  y: 0,
+                  scale: 1
+                }
+              ]
+            },
+            {
+              type: "video",
+              name: "images",
+              items: [{
+                start: 9,
+                duration: 99,
+                path: "spike/comment.png",
+                ref: "image-comment-0",
+                type: "photo",
+                x: 0,
+                y: 0,
+                scale: 1
+              }]
+            },
+            {
+              type: "video",
+              name: "background",
+              items: [{
+                start: 9,
+                duration: 99,
+                path: "other/bg.mp4",
+                ref: "background",
+                type: "video",
+                volume: 0,
+                sourceStart: 0
+              }]
+            }
+          ]
+        },
+        project
+      ),
+      { entrance: "none", duration: 0.35 },
+      project
+    );
+
+    const musicItem = spec.tracks[0]?.items[0];
+    const voiceItem = spec.tracks[1]?.items[0];
+    const videoItem = spec.tracks[2]?.items[0];
+    const memeItem = spec.tracks[2]?.items[1];
+    const commentItem = spec.tracks[3]?.items[0];
+    const backgroundItem = spec.tracks[4]?.items[0];
+    assert.deepEqual(
+      {
+        volume: musicItem?.volume,
+        start: musicItem?.start,
+        duration: musicItem?.duration,
+        sourceStart: musicItem?.sourceStart
+      },
+      {
+        volume: music.volume,
+        start: music.start,
+        duration: music.duration,
+        sourceStart: music.trimIn
+      }
+    );
+    assert.deepEqual(
+      {
+        volume: voiceItem?.volume,
+        start: voiceItem?.start,
+        duration: voiceItem?.duration,
+        sourceStart: voiceItem?.sourceStart
+      },
+      {
+        volume: voice.volume,
+        start: voice.start,
+        duration: voice.duration,
+        sourceStart: voice.trimIn
+      }
+    );
+    assert.deepEqual(
+      {
+        volume: videoItem?.volume,
+        start: videoItem?.start,
+        duration: videoItem?.duration,
+        sourceStart: videoItem?.sourceStart,
+        x: videoItem?.x,
+        y: videoItem?.y,
+        scale: videoItem?.scale,
+        fadeIn: videoItem?.fadeIn,
+        fadeOut: videoItem?.fadeOut,
+        flyUp: videoItem?.flyUp,
+        animationDuration: videoItem?.animationDuration
+      },
+      {
+        volume: video.volume,
+        start: video.start,
+        duration: video.duration,
+        sourceStart: video.trimIn,
+        x: video.x,
+        y: video.y,
+        scale: video.scale,
+        fadeIn: video.fadeIn,
+        fadeOut: video.fadeOut,
+        flyUp: clipUsesFlyUp(video),
+        animationDuration: video.animationDuration
+      }
+    );
+    assert.deepEqual(
+      {
+        x: memeItem?.x,
+        y: memeItem?.y,
+        scale: memeItem?.scale,
+        fadeIn: memeItem?.fadeIn,
+        fadeOut: memeItem?.fadeOut,
+        flyUp: memeItem?.flyUp,
+        animationDuration: memeItem?.animationDuration
+      },
+      {
+        x: meme.x,
+        y: meme.y,
+        scale: meme.scale,
+        fadeIn: meme.fadeIn,
+        fadeOut: meme.fadeOut,
+        flyUp: clipUsesFlyUp(meme),
+        animationDuration: meme.animationDuration
+      }
+    );
+    assert.deepEqual(
+      {
+        x: commentItem?.x,
+        y: commentItem?.y,
+        scale: commentItem?.scale,
+        fadeIn: commentItem?.fadeIn,
+        fadeOut: commentItem?.fadeOut,
+        entrance: commentItem?.entrance,
+        animationDuration: commentItem?.animationDuration
+      },
+      {
+        x: comment.x,
+        y: comment.y,
+        scale: comment.scale,
+        fadeIn: comment.fadeIn,
+        fadeOut: comment.fadeOut,
+        entrance: "zoom-in",
+        animationDuration: comment.animationDuration
+      }
+    );
+    assert.deepEqual(
+      {
+        volume: backgroundItem?.volume,
+        start: backgroundItem?.start,
+        duration: backgroundItem?.duration,
+        sourceStart: backgroundItem?.sourceStart
+      },
+      {
+        volume: background.volume,
+        start: background.start,
+        duration: background.duration,
+        sourceStart: background.trimIn
+      }
+    );
+
+    const faded = visualFilters(
+      {
+        item: {
+          start: video.start,
+          duration: video.duration,
+          fadeIn: video.fadeIn,
+          fadeOut: video.fadeOut,
+          opacity: 1
+        },
+        width: 800,
+        height: 400,
+        preScaled: true
+      },
+      30
+    );
+    assert.ok(faded.includes("fade=t=in:st=0:d=0.150"));
+    assert.ok(faded.includes("fade=t=out:st=1.350:d=0.250"));
+  });
+
+  it("drives HyperframesPlayer from the same TimelineClip fields", () => {
+    const player = readFileSync(
+      path.join(repoRoot, "renderer/features/preview/HyperframesPlayer.tsx"),
+      "utf8"
+    );
+    for (const field of [
+      "clip.volume",
+      "clip.start",
+      "clip.duration",
+      "clip.trimIn",
+      "clip.fadeIn",
+      "clip.fadeOut",
+      "clip.x",
+      "clip.y",
+      "clip.scale",
+      "clip.animationDuration",
+      "clip.file",
+      "clipMutesVideoElement(clip)",
+      "clipMotionName(clip)",
+      "clipUsesFlyUp(clip)"
+    ]) {
+      assert.match(
+        player,
+        new RegExp(field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+      );
+    }
+    assert.match(player, /Math\.max\(0, Math\.min\(1, clip\.volume\)\)/);
+  });
+});
+
 describe("export engine default", () => {
   it("uses ffmpeg unless hyperframes is requested", () => {
     const previous = process.env.XAMXIXIU_EXPORT_ENGINE;
@@ -3940,12 +4575,38 @@ describe("builtin meme combos", () => {
       true
     );
     assert.equal(
+      clipMutesVideoElement({
+        kind: "video",
+        trackId: "background",
+        volume: 0
+      }),
+      true
+    );
+    assert.equal(
+      clipMutesVideoElement({
+        kind: "video",
+        trackId: "background",
+        volume: 0.4
+      }),
+      false
+    );
+    assert.equal(
       clipMutesVideoElement({ kind: "video", trackId: "video" }),
       false
     );
     const html = compileTimelineProject(createSpikeTimelineProject());
     assert.match(html, /id="meme-a"[^>]*playsinline/);
     assert.doesNotMatch(html, /id="meme-a"[^>]* muted/);
+    const backgroundProject = createSpikeTimelineProject();
+    const background = backgroundProject.clips.find((clip) => clip.id === "bg");
+    assert.ok(background);
+    background.kind = "video";
+    background.file = "spike/bg.mp4";
+    const mutedHtml = compileTimelineProject(backgroundProject);
+    assert.match(mutedHtml, /id="bg"[^>]* muted/);
+    background.volume = 0.4;
+    const raisedHtml = compileTimelineProject(backgroundProject);
+    assert.doesNotMatch(raisedHtml, /id="bg"[^>]* muted/);
   });
 
   it("does not keep stale builtin scale when AI rematches unlocked clips", () => {
@@ -4666,6 +5327,36 @@ describe("timeline undo redo", () => {
         afterFormat
       );
     }
+  });
+
+  it("clamps clip volume between 0 and 1", () => {
+    const origin = createSpikeTimelineProject();
+    assert.equal(
+      setClipVolume(origin, "voice", 0.4).clips.find((clip) => clip.id === "voice")
+        ?.volume,
+      0.4
+    );
+    assert.equal(
+      setClipVolume(origin, "voice", 2).clips.find((clip) => clip.id === "voice")
+        ?.volume,
+      1
+    );
+    assert.equal(
+      setClipVolume(origin, "voice", -1).clips.find((clip) => clip.id === "voice")
+        ?.volume,
+      0
+    );
+    assert.equal(setClipVolume(origin, "missing", 0.5), origin);
+    let state = applyChange(editorState(), setClipVolume(origin, "bg", 0.35));
+    assert.equal(
+      state.present.clips.find((clip) => clip.id === "bg")?.volume,
+      0.35
+    );
+    state = undo(state);
+    assert.equal(
+      state.present.clips.find((clip) => clip.id === "bg")?.volume,
+      0
+    );
   });
 
   it("drops the redo stack when a new edit is pushed after undo", () => {
@@ -5462,3 +6153,269 @@ describe("import comment image", () => {
 });
 
 
+
+describe("background start", () => {
+  const baseTimeline = (
+    extra: Partial<import("../src/types").VideoTimeline> = {}
+  ): import("../src/types").VideoTimeline => ({
+    version: 1,
+    canvas: { width: 1080, height: 1920, fps: 30 },
+    totalDuration: 30,
+    backgroundFile: "assets/backgrounds/bg.mp4",
+    scenes: [],
+    ...extra
+  });
+
+  it("keeps a saved start instead of randomising again", () => {
+    for (let i = 0; i < 20; i += 1) {
+      assert.equal(
+        resolveBackgroundStart({
+          saved: 12.5,
+          sourceDuration: 120,
+          totalDuration: 30,
+          random: true
+        }),
+        12.5
+      );
+    }
+  });
+
+  it("clamps a saved start that is past the video end", () => {
+    assert.equal(
+      resolveBackgroundStart({
+        saved: 500,
+        sourceDuration: 60,
+        totalDuration: 30,
+        random: true
+      }),
+      60 - BACKGROUND_END_MARGIN
+    );
+    assert.equal(clampBackgroundStart(-3, 60), 0);
+  });
+
+  it("starts at 0 when nothing is saved and random is off", () => {
+    assert.equal(
+      resolveBackgroundStart({
+        saved: null,
+        sourceDuration: 120,
+        totalDuration: 30,
+        random: false
+      }),
+      0
+    );
+  });
+
+  it("picks a random start that leaves room for the timeline", () => {
+    for (let i = 0; i < 50; i += 1) {
+      const start = resolveBackgroundStart({
+        saved: undefined,
+        sourceDuration: 120,
+        totalDuration: 30,
+        random: true
+      });
+      assert.ok(start >= 0 && start <= 90, `start ${start}`);
+    }
+  });
+
+  it("maps the saved start and real length onto the background clip", () => {
+    const project = videoTimelineToProject(
+      baseTimeline({ backgroundStart: 14, backgroundSourceDuration: 95 })
+    );
+    const background = project.clips.find(
+      (clip) => clip.trackId === "background"
+    );
+    assert.equal(background?.trimIn, 14);
+    assert.equal(background?.sourceDuration, 95);
+    assert.equal(background?.duration, 30);
+  });
+
+  it("setBackgroundStart only moves the background clip, clamped", () => {
+    const project = videoTimelineToProject(
+      baseTimeline({ backgroundStart: 0, backgroundSourceDuration: 60 })
+    );
+    const moved = setBackgroundStart(project, 20);
+    assert.equal(
+      moved.clips.find((clip) => clip.trackId === "background")?.trimIn,
+      20
+    );
+    const others = (p: typeof project) =>
+      p.clips.filter((clip) => clip.trackId !== "background");
+    assert.deepEqual(others(moved), others(project));
+    assert.equal(
+      setBackgroundStart(project, 999).clips.find(
+        (clip) => clip.trackId === "background"
+      )?.trimIn,
+      60 - BACKGROUND_END_MARGIN
+    );
+    assert.equal(setBackgroundStart(project, 0), project);
+  });
+
+  it("setBackgroundStart trusts a measured length for older projects", () => {
+    const project = videoTimelineToProject(baseTimeline());
+    const moved = setBackgroundStart(project, 50, 120);
+    const clip = moved.clips.find((item) => item.trackId === "background");
+    assert.equal(clip?.trimIn, 50);
+    assert.equal(clip?.sourceDuration, 120);
+  });
+
+  it("highlights the used part of the video in the picker", () => {
+    const used = backgroundWindow(30, 120, 30);
+    assert.equal(used.leftPercent, 25);
+    assert.equal(used.widthPercent, 25);
+    assert.equal(used.end, 60);
+    assert.equal(used.loops, false);
+
+    const short = backgroundWindow(5, 20, 30);
+    assert.equal(short.end, 20);
+    assert.equal(short.loops, true);
+    assert.equal(short.leftPercent + short.widthPercent, 100);
+  });
+
+  it("limits picker moves so a long video never loops", () => {
+    assert.equal(backgroundPickerMaxStart(120, 30), 90);
+    assert.equal(
+      backgroundPickerMaxStart(20, 30),
+      20 - BACKGROUND_END_MARGIN
+    );
+    assert.equal(startAfterDrag(10, 0.5, 120, 30), 70);
+    assert.equal(startAfterDrag(10, 2, 120, 30), 90);
+    assert.equal(startAfterDrag(10, -1, 120, 30), 0);
+    // Click centres the window on the clicked second.
+    assert.equal(startFromStripClick(0.5, 120, 30), 45);
+    assert.equal(startFromStripClick(0, 120, 30), 0);
+    assert.equal(startFromStripClick(1, 120, 30), 90);
+  });
+
+  it("formats picker times as m:ss.s", () => {
+    assert.equal(formatPickerTime(0), "0:00.0");
+    assert.equal(formatPickerTime(72.44), "1:12.4");
+    assert.equal(formatPickerTime(59.96), "1:00.0");
+  });
+});
+
+describe("corner resize for meme and video", () => {
+  it("scales around the center from a corner drag", () => {
+    const base = {
+      startScale: 0.5,
+      centerX: 100,
+      centerY: 100,
+      originX: 150,
+      originY: 150
+    };
+    assert.equal(
+      clipScaleFromCornerDrag({ ...base, clientX: 200, clientY: 200 }),
+      1
+    );
+    assert.equal(
+      clipScaleFromCornerDrag({ ...base, clientX: 125, clientY: 125 }),
+      0.25
+    );
+    // Any corner: distance from the center is what counts.
+    assert.equal(
+      clipScaleFromCornerDrag({ ...base, clientX: 0, clientY: 0 }),
+      1
+    );
+    assert.equal(
+      clipScaleFromCornerDrag({ ...base, clientX: 900, clientY: 900 }),
+      CLIP_SCALE_LIMITS.max
+    );
+    assert.equal(
+      clipScaleFromCornerDrag({ ...base, clientX: 100, clientY: 100 }),
+      CLIP_SCALE_LIMITS.min
+    );
+    // Pointer started on the center: no division by zero.
+    assert.equal(
+      clipScaleFromCornerDrag({
+        ...base,
+        originX: 100,
+        originY: 100,
+        clientX: 300,
+        clientY: 300
+      }),
+      0.5
+    );
+  });
+
+  it("limits scale to 0.1 - 2 and only resizes meme/video clips", () => {
+    assert.equal(CLIP_SCALE_LIMITS.min, 0.1);
+    assert.equal(CLIP_SCALE_LIMITS.max, 2);
+    assert.deepEqual(MEME_STYLE_LIMITS.scale, CLIP_SCALE_LIMITS);
+    assert.equal(clampClipScale(0.01), 0.1);
+    assert.equal(clampClipScale(3), 2);
+    assert.equal(clampClipScale(Number.NaN, 0.7), 0.7);
+    assert.equal(canResizeClipOnPreview({ trackId: "meme", kind: "image" }), true);
+    assert.equal(canResizeClipOnPreview({ trackId: "video", kind: "video" }), true);
+    assert.equal(canResizeClipOnPreview({ trackId: "images", kind: "image" }), false);
+    assert.equal(canResizeClipOnPreview({ trackId: "title-card", kind: "title" }), false);
+    assert.equal(canResizeClipOnPreview({ trackId: "sfx", kind: "audio" }), false);
+  });
+
+  it("wires corner handles into the timeline preview and keeps export parity", () => {
+    const player = readFileSync(
+      path.join(repoRoot, "renderer/features/preview/HyperframesPlayer.tsx"),
+      "utf8"
+    );
+    const workspace = readFileSync(
+      path.join(repoRoot, "renderer/features/preview/TimelineWorkspace.tsx"),
+      "utf8"
+    );
+    const edit = readFileSync(
+      path.join(repoRoot, "renderer/features/preview/timeline-edit.ts"),
+      "utf8"
+    );
+    const builder = readFileSync(
+      path.join(repoRoot, "src/timeline/builder.ts"),
+      "utf8"
+    );
+    assert.match(player, /<ResizeHandles/);
+    assert.match(player, /onScaleCommit\?\.\(resizeClip\.id, scale\)/);
+    assert.match(workspace, /setClipScale\(current, clipId, scale\)/);
+    assert.match(workspace, /CLIP_SCALE_LIMITS\.max/);
+    assert.match(edit, /clampClipScale\(scale/);
+    assert.match(
+      builder,
+      /isVideo \? options\.memeDefaults\.video : options\.memeDefaults\.meme/
+    );
+    const spec = applyTimelineProjectLayout(
+      {
+        name: "test",
+        width: 1080,
+        height: 1920,
+        fps: 30,
+        ratio: "9:16",
+        tracks: [
+          {
+            type: "video",
+            name: "video",
+            items: [{
+              start: 0,
+              duration: 2,
+              path: "assets/memes/clip.mp4",
+              ref: "video-1"
+            }]
+          }
+        ]
+      },
+      {
+        version: 1,
+        totalDuration: 2,
+        clips: [{
+          id: "video-1",
+          trackId: "video",
+          start: 0,
+          duration: 2,
+          trimIn: 0,
+          sourceDuration: 2,
+          file: "assets/memes/clip.mp4",
+          fadeIn: 0,
+          fadeOut: 0,
+          volume: 1,
+          label: "video",
+          kind: "video",
+          scale: 1.6
+        }]
+      } as never
+    );
+    assert.equal(spec.tracks[0]?.items[0]?.scale, 1.6);
+  });
+});

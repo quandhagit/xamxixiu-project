@@ -51,6 +51,8 @@ import {
   /* setClipComboLocked, */
   setClipFades,
   setClipImageEffect,
+  setClipVolume,
+  setBackgroundStart,
   setClipPosition,
   setClipScale,
   setClipSfxOffset,
@@ -91,10 +93,15 @@ import {
   TOPIC_TITLE_MAX_LENGTH,
   TOPIC_TITLE_TRANSFORM_Y
 } from "../../../src/timeline/topic-constants";
-import { canMoveClipOnPreview } from "../../../src/timeline/clip-position";
+import {
+  canMoveClipOnPreview,
+  canResizeClipOnPreview,
+  CLIP_SCALE_LIMITS
+} from "../../../src/timeline/clip-position";
 import {
   AssetPickerDialog
 } from "./AssetPickerDialog";
+import { BackgroundStartPicker } from "./BackgroundStartPicker";
 import { assetMediaSrc } from "./asset-media";
 import {
   assetsForTarget,
@@ -106,6 +113,8 @@ import {
   clipCanRemove,
   clipChooseLabel,
   clipHasAssetPickerTarget,
+  clipHasFadeControl,
+  clipHasVolumeControl,
   findTrackClip,
   isAudioTrack,
   reactionAddLabel,
@@ -985,6 +994,13 @@ export function TimelineWorkspace({
                 }
                 persistEditor(setClipPosition(current, clipId, x, y));
               }}
+              onScaleCommit={(clipId, scale) => {
+                const current = draftRef.current ?? editorProject;
+                if (!current) {
+                  return;
+                }
+                persistEditor(setClipScale(current, clipId, scale));
+              }}
             />
             <div className="min-w-0 flex-1 space-y-2 overflow-y-auto">
               {formatOpen ? (
@@ -1083,6 +1099,8 @@ export function TimelineWorkspace({
                   onChange={(next) => persistEditor(next)}
                   onDraftChange={persistDraftBurst}
                   onFlushDraft={commitBurstIfAny}
+                  mediaSources={previewAssets}
+                  onShowBackgroundStart={() => preview.setPreviewTime(0)}
                   onChooseCustom={(clip) => {
                     if (
                       clip.trackId !== "meme" &&
@@ -1359,6 +1377,8 @@ function ClipFadePanel({
   onChange,
   onDraftChange,
   onFlushDraft,
+  mediaSources,
+  onShowBackgroundStart,
   onChoose,
   onChooseCustom,
   onRemove
@@ -1373,6 +1393,10 @@ function ClipFadePanel({
   onChange: (project: TimelineProject) => void;
   onDraftChange?: (project: TimelineProject) => void;
   onFlushDraft?: () => void;
+  /** clip.file → playable URL, same map the preview player uses. */
+  mediaSources?: Record<string, string>;
+  /** Jump the preview to where the background starts showing. */
+  onShowBackgroundStart?: () => void;
   onChoose: (target: TimelineAssetTarget) => void;
   onChooseCustom?: (clip: TimelineClip) => void;
   onRemove: (clip: TimelineTrackClip) => void;
@@ -1518,6 +1542,24 @@ function ClipFadePanel({
           ) : null}
         </div>
       ) : null}
+      {clip.trackId === "background" && clip.kind === "video" ? (
+        <BackgroundStartPicker
+          src={mediaSources?.[clip.file]}
+          start={clip.trimIn}
+          sourceDuration={clip.sourceDuration}
+          timelineDuration={clip.duration}
+          disabled={disabled}
+          onDraft={(start, sourceDuration) => {
+            draftChange(setBackgroundStart(project, start, sourceDuration));
+            onShowBackgroundStart?.();
+          }}
+          onCommit={(start, sourceDuration) => {
+            draftChange(setBackgroundStart(project, start, sourceDuration));
+            onFlushDraft?.();
+            onShowBackgroundStart?.();
+          }}
+        />
+      ) : null}
       {commentImage && clipImageEffect ? (
         <label className="mt-2 block text-[11px] text-ink-2">
           Effect
@@ -1578,50 +1620,84 @@ function ClipFadePanel({
         </label>
       ) : null}
       <div className="mt-2 grid grid-cols-2 gap-2 text-[11px] text-ink-2">
-        <label>
-          Fade in
-          <input
-            type="number"
-            min={0}
-            step={0.05}
-            value={clip.fadeIn}
-            disabled={disabled}
-            className="mt-1 w-full rounded-md border border-line bg-app px-2 py-1"
-            onBlur={() => onFlushDraft?.()}
-            onChange={(event) =>
-              draftChange(
-                setClipFades(
-                  project,
-                  clipId,
-                  Number(event.target.value),
-                  clip.fadeOut
-                )
-              )
-            }
-          />
-        </label>
-        <label>
-          Fade out
-          <input
-            type="number"
-            min={0}
-            step={0.05}
-            value={clip.fadeOut}
-            disabled={disabled}
-            className="mt-1 w-full rounded-md border border-line bg-app px-2 py-1"
-            onBlur={() => onFlushDraft?.()}
-            onChange={(event) =>
-              draftChange(
-                setClipFades(
-                  project,
-                  clipId,
-                  clip.fadeIn,
-                  Number(event.target.value)
-                )
-              )
-            }
-          />
-        </label>
+        {clipHasFadeControl(clip) ? (
+          <>
+            <label>
+              Fade in
+              <input
+                type="number"
+                min={0}
+                step={0.05}
+                value={clip.fadeIn}
+                disabled={disabled}
+                className="mt-1 w-full rounded-md border border-line bg-app px-2 py-1"
+                onBlur={() => onFlushDraft?.()}
+                onChange={(event) =>
+                  draftChange(
+                    setClipFades(
+                      project,
+                      clipId,
+                      Number(event.target.value),
+                      clip.fadeOut
+                    )
+                  )
+                }
+              />
+            </label>
+            <label>
+              Fade out
+              <input
+                type="number"
+                min={0}
+                step={0.05}
+                value={clip.fadeOut}
+                disabled={disabled}
+                className="mt-1 w-full rounded-md border border-line bg-app px-2 py-1"
+                onBlur={() => onFlushDraft?.()}
+                onChange={(event) =>
+                  draftChange(
+                    setClipFades(
+                      project,
+                      clipId,
+                      clip.fadeIn,
+                      Number(event.target.value)
+                    )
+                  )
+                }
+              />
+            </label>
+          </>
+        ) : null}
+        {clipHasVolumeControl(clip) ? (
+          <label className="col-span-2">
+            Âm lượng
+            <span className="mt-1 flex items-center gap-2">
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={1}
+                value={Math.round(clip.volume * 100)}
+                disabled={disabled}
+                className="w-full"
+                onPointerUp={() => onFlushDraft?.()}
+                onBlur={() => onFlushDraft?.()}
+                onChange={(event) =>
+                  draftChange(
+                    setClipVolume(
+                      project,
+                      clipId,
+                      Number(event.target.value) / 100
+                    )
+                  )
+                }
+              />
+              <span className="w-10 shrink-0 text-right tabular-nums">
+                {Math.round(clip.volume * 100)}%
+              </span>
+            </span>
+          </label>
+        ) : null}
         {commentImage && clipImageEffect ? (
           <label>
             Duration
@@ -1719,26 +1795,28 @@ function ClipFadePanel({
             </label>
           </>
         ) : null}
+        {canResizeClipOnPreview(clip) ? (
+          <label>
+            Scale
+            <input
+              type="number"
+              min={CLIP_SCALE_LIMITS.min}
+              max={CLIP_SCALE_LIMITS.max}
+              step={0.05}
+              value={clip.scale ?? 1}
+              disabled={disabled}
+              className="mt-1 w-full rounded-md border border-line bg-app px-2 py-1"
+              onBlur={() => onFlushDraft?.()}
+              onChange={(event) =>
+                draftChange(
+                  setClipScale(project, clipId, Number(event.target.value))
+                )
+              }
+            />
+          </label>
+        ) : null}
         {imageMeme ? (
           <>
-            <label>
-              Scale
-              <input
-                type="number"
-                min={0.2}
-                max={1.2}
-                step={0.05}
-                value={clip.scale ?? 1}
-                disabled={disabled}
-                className="mt-1 w-full rounded-md border border-line bg-app px-2 py-1"
-                onBlur={() => onFlushDraft?.()}
-                onChange={(event) =>
-                  draftChange(
-                    setClipScale(project, clipId, Number(event.target.value))
-                  )
-                }
-              />
-            </label>
             <label>
               SFX offset
               <input

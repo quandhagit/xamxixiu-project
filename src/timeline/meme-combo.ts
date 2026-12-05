@@ -459,7 +459,8 @@ export function normalizeUserCombo(input: unknown): MemeCombo | undefined {
     builtIn: false,
     animation,
     animationDuration: roundTime(Math.max(0, Number(value.animationDuration) || 0)),
-    scale: Math.max(0.2, Math.min(1.2, Number(value.scale) || 1)),
+    // Same as CLIP_SCALE_LIMITS; inlined so Next can bundle this file.
+    scale: Math.max(0.1, Math.min(2, Number(value.scale) || 1)),
     x: Math.max(-1, Math.min(1, Number(value.x) || 0)),
     y: Math.max(-1, Math.min(1, Number(value.y) || 0)),
     fadeIn: roundTime(Math.max(0, Number(value.fadeIn) || 0)),

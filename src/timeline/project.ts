@@ -143,6 +143,9 @@ export function recomputeTotalDuration(
 export function defaultClipVolume(
   trackId: TimelineProjectTrackId
 ): number {
+  if (trackId === "background") {
+    return 0;
+  }
   if (trackId === "music") {
     return 0.2512;
   }
@@ -152,8 +155,12 @@ export function defaultClipVolume(
 export function clipMutesVideoElement(clip: {
   kind: TimelineClipKind;
   trackId: TimelineProjectTrackId;
+  volume?: number;
 }): boolean {
-  return clip.kind === "video" && clip.trackId === "background";
+  if (clip.kind !== "video") {
+    return false;
+  }
+  return (clip.volume ?? defaultClipVolume(clip.trackId)) <= 0;
 }
 
 export function roundTime(value: number): number {
