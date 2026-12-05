@@ -93,6 +93,10 @@ import {
 } from "../timeline/topic-constants.js";
 import path from "node:path";
 import {
+  createBackgroundFilmstrip,
+  resolveProjectMediaPath
+} from "./project-media.js";
+import {
   AssetLibrary,
   isAssetType
 } from "../assets/library.js";
@@ -146,21 +150,14 @@ function errorCode(error: unknown): string | undefined {
     : undefined;
 }
 
-function isInsideDirectory(
-  root: string,
-  candidate: string
-): boolean {
-  const resolvedRoot = path.resolve(root);
-  const resolvedCandidate = path.resolve(candidate);
-  return resolvedCandidate === resolvedRoot ||
-    resolvedCandidate.startsWith(`${resolvedRoot}${path.sep}`);
-}
 
 export function registerIpc(
   store: ProjectStore,
   library: AssetLibrary,
   options?: {
     restartWebhook?: () => Promise<void>;
+    /** Waits for the background webhook tunnel start to settle. */
+    whenWebhookReady?: () => Promise<void>;
   }
 ): void {
   ipcMain.handle(
@@ -704,48 +701,12 @@ export function registerIpc(
         path.resolve(
           store.getProjectDirectory(projectId)
         );
-      const libraryRoot = path.resolve(library.root);
-      const normalized = sourcePath.replaceAll("\\", "/");
-      const projectPrefix = `projects/${projectId}/`;
-      const candidates = [
-        path.resolve(sourcePath),
-        path.resolve(projectDirectory, sourcePath),
-        path.resolve(libraryRoot, sourcePath)
-      ];
-      if (normalized.startsWith(projectPrefix)) {
-        candidates.push(
-          path.resolve(
-            projectDirectory,
-            normalized.slice(projectPrefix.length)
-          )
-        );
-      }
-      if (normalized.startsWith("assets/")) {
-        candidates.push(
-          path.resolve(libraryRoot, normalized.slice("assets/".length)),
-          path.resolve(process.cwd(), normalized)
-        );
-      }
-      const insideCandidates = candidates.filter(
-        (candidate) =>
-          isInsideDirectory(projectDirectory, candidate) ||
-          isInsideDirectory(libraryRoot, candidate)
+      const assetPath = await resolveProjectMediaPath(
+        projectDirectory,
+        library.root,
+        projectId,
+        sourcePath
       );
-      if (insideCandidates.length === 0) {
-        throw new Error(
-          "Preview asset path is outside the project/assets directories"
-        );
-      }
-      let assetPath = insideCandidates[0];
-      for (const candidate of insideCandidates) {
-        try {
-          await fs.access(candidate);
-          assetPath = candidate;
-          break;
-        } catch {
-          // Try the next resolved path.
-        }
-      }
 
       const extension =
         path.extname(assetPath).toLowerCase();
@@ -800,6 +761,34 @@ export function registerIpc(
         buffer = await fs.readFile(generated);
       }
       return `data:${mimeType};base64,${buffer.toString("base64")}`;
+    }
+  );
+
+  ipcMain.handle(
+    "project:background-filmstrip",
+    async (
+      _event,
+      projectId: string,
+      sourcePath: string,
+      count: number
+    ) => {
+      if (
+        typeof projectId !== "string" ||
+        typeof sourcePath !== "string" ||
+        typeof count !== "number"
+      ) {
+        throw new Error("Invalid filmstrip payload");
+      }
+      const projectDirectory = path.resolve(
+        store.getProjectDirectory(projectId)
+      );
+      const videoFile = await resolveProjectMediaPath(
+        projectDirectory,
+        library.root,
+        projectId,
+        sourcePath
+      );
+      return createBackgroundFilmstrip(projectDirectory, videoFile, count);
     }
   );
 
@@ -1135,6 +1124,7 @@ export function registerIpc(
       const directory =
         store.getProjectDirectory(projectId);
       await store.ensureAnalysis(projectId);
+      await options?.whenWebhookReady?.();
       await generateAudio(directory);
       const project =
         await store.getProject(projectId);
@@ -1159,6 +1149,7 @@ export function registerIpc(
       const directory =
         store.getProjectDirectory(projectId);
       await store.ensureAnalysis(projectId);
+      await options?.whenWebhookReady?.();
       await generateAudio(directory, target);
       const project =
         await store.getProject(projectId);

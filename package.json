@@ -1,6 +1,6 @@
 {
   "name": "xamxixiu-project",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "Tạo video ngắn từ bài đăng Threads",
   "author": "Xàm Xí Xíu",
   "main": "dist-electron/electron/main.js",
@@ -32,18 +32,13 @@
     "release:win": "node scripts/release-win.mjs"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.131.0",
     "dotenv": "^18.0.5",
     "electron-updater": "^6.8.11",
     "express": "^5.2.1",
     "fontkit": "2.0.4",
-    "lucide-react": "^1.70.0",
     "music-metadata": "^12.0.0",
-    "next": "^16.3.8",
     "openai": "^7.27.0",
     "playwright": "^1.63.0",
-    "react": "^19.3.0",
-    "react-dom": "^19.3.0",
     "sharp": "^0.35.5"
   },
   "devDependencies": {
@@ -55,6 +50,10 @@
     "concurrently": "^10.0.5",
     "electron": "^44.5.1",
     "electron-builder": "^26.15.3",
+    "lucide-react": "^1.70.0",
+    "next": "^16.3.8",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
@@ -64,6 +63,11 @@
   "build": {
     "appId": "com.xamxixiu.app",
     "productName": "Xam Xi Xiu",
+    "electronLanguages": [
+      "en-US",
+      "vi"
+    ],
+    "compression": "maximum",
     "publish": [
       {
         "provider": "github",

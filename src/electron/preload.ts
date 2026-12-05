@@ -239,6 +239,13 @@ const api: DesktopApi = {
       projectId,
       sourcePath
     ),
+  getBackgroundFilmstrip: (projectId, sourcePath, count) =>
+    ipcRenderer.invoke(
+      "project:background-filmstrip",
+      projectId,
+      sourcePath,
+      count
+    ),
   listAssets: () =>
     ipcRenderer.invoke("assets:list"),
   importAssets: (

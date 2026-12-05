@@ -92,3 +92,25 @@ export function formatPickerTime(seconds: number): string {
   const rest = (tenths - minutes * 600) / 10;
   return `${minutes}:${rest.toFixed(1).padStart(4, "0")}`;
 }
+
+/**
+ * Reads what the user typed in the time field: "1:12.4", "72.4" or "72,4".
+ * Returns undefined when it is not a time.
+ */
+export function parsePickerTime(text: string): number | undefined {
+  const value = text.trim().replace(",", ".");
+  if (!value) {
+    return undefined;
+  }
+  const match = /^(?:(\d+):)?(\d+(?:\.\d*)?|\.\d+)$/.exec(value);
+  if (!match) {
+    return undefined;
+  }
+  const minutes = match[1] ? Number(match[1]) : 0;
+  const seconds = Number(match[2]);
+  if (match[1] && seconds >= 60) {
+    return undefined;
+  }
+  const total = minutes * 60 + seconds;
+  return Number.isFinite(total) ? total : undefined;
+}

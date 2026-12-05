@@ -283,6 +283,12 @@ export interface DesktopApi {
     projectId: string,
     sourcePath: string
   ): Promise<string>;
+  /** Small JPEG strip of evenly spaced frames, made with FFmpeg and cached. */
+  getBackgroundFilmstrip(
+    projectId: string,
+    sourcePath: string,
+    count: number
+  ): Promise<{ image: string; count: number; duration: number }>;
   listAssets(): Promise<Asset[]>;
   importAssets(
     payload: ImportAssetsPayload

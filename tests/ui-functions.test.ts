@@ -116,6 +116,7 @@ import {
   backgroundPickerMaxStart,
   backgroundWindow,
   formatPickerTime,
+  parsePickerTime,
   startAfterDrag,
   startFromStripClick
 } from "../renderer/features/preview/background-start-picker";
@@ -254,7 +255,8 @@ import {
   pickerTitle,
   selectedAssetId
 } from "../renderer/features/preview/asset-picker";
-import { assetFileName, assetMediaSrc } from "../renderer/features/preview/asset-media";
+import { assetFileName, assetMediaSrc, projectMediaSrc } from "../renderer/features/preview/asset-media";
+import { isStreamedPreviewFile } from "../src/timeline/persist";
 import { isIgnorableStreamClosedError } from "../src/electron/stream-closed-error";
 import {
   canMoveClipOnTimeline,
@@ -6417,5 +6419,49 @@ describe("corner resize for meme and video", () => {
       } as never
     );
     assert.equal(spec.tracks[0]?.items[0]?.scale, 1.6);
+  });
+});
+
+describe("preview media streaming", () => {
+  it("streams video and audio, keeps images inline", () => {
+    assert.equal(isStreamedPreviewFile("D:/x/assets/backgrounds/bg.MP4"), true);
+    assert.equal(isStreamedPreviewFile("projects/p/audio/comment-1.mp3"), true);
+    assert.equal(isStreamedPreviewFile("assets/sfx/open topic/Rizz (1).m4a"), true);
+    assert.equal(isStreamedPreviewFile("assets/memes/sad/sad-08.jpg"), false);
+    assert.equal(isStreamedPreviewFile("processed/topic.png"), false);
+    assert.equal(isStreamedPreviewFile("noext"), false);
+    assert.equal(isStreamedPreviewFile("folder.mp4/file"), false);
+  });
+
+  it("builds a project media URL that keeps the full path", () => {
+    const url = new URL(
+      projectMediaSrc("2026-p", "D:/a b/assets/backgrounds/Gameplay (Vertical).mp4")
+    );
+    assert.equal(url.protocol, "xammedia:");
+    assert.equal(url.hostname, "project");
+    assert.equal(url.searchParams.get("project"), "2026-p");
+    assert.equal(
+      url.searchParams.get("file"),
+      "D:/a b/assets/backgrounds/Gameplay (Vertical).mp4"
+    );
+  });
+});
+
+describe("background picker time field", () => {
+  it("reads m:ss.s and plain seconds", () => {
+    assert.equal(parsePickerTime("1:12.4"), 72.4);
+    assert.equal(parsePickerTime("72.4"), 72.4);
+    assert.equal(parsePickerTime("72,4"), 72.4);
+    assert.equal(parsePickerTime(" 0:05 "), 5);
+    assert.equal(parsePickerTime(".5"), 0.5);
+    assert.equal(parsePickerTime("12:00.0"), 720);
+  });
+
+  it("rejects text that is not a time", () => {
+    assert.equal(parsePickerTime(""), undefined);
+    assert.equal(parsePickerTime("abc"), undefined);
+    assert.equal(parsePickerTime("1:75"), undefined);
+    assert.equal(parsePickerTime("-3"), undefined);
+    assert.equal(parsePickerTime("1:2:3"), undefined);
   });
 });

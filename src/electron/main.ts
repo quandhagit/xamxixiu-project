@@ -11,8 +11,10 @@ import {
   pathToFileURL
 } from "node:url";
 import {
-  handleAssetMediaRequest
+  handleAssetMediaRequest,
+  handleProjectMediaRequest
 } from "./media-protocol.js";
+import { resolveProjectMediaPath } from "./project-media.js";
 import { installMainProcessErrorHandlers } from "./process-errors.js";
 import { isIgnorableStreamClosedError } from "./stream-closed-error.js";
 
@@ -78,12 +80,30 @@ function resolveCloudflaredPath(): string | undefined {
   return fs.existsSync(bundled) ? bundled : undefined;
 }
 
-async function startWebhookTunnel(): Promise<void> {
-  await vbeeServices?.stop();
-  vbeeServices = undefined;
-  vbeeServices = await startVbeeServices({
-    cloudflaredPath: resolveCloudflaredPath()
-  });
+let webhookTunnelTask: Promise<void> = Promise.resolve();
+
+/**
+ * Starts (or restarts) the Vbee webhook server + cloudflared tunnel.
+ * Calls are serialized so a settings-triggered restart cannot race the
+ * initial background start.
+ */
+function startWebhookTunnel(): Promise<void> {
+  const task = webhookTunnelTask
+    .catch(() => undefined)
+    .then(async () => {
+      await vbeeServices?.stop();
+      vbeeServices = undefined;
+      vbeeServices = await startVbeeServices({
+        cloudflaredPath: resolveCloudflaredPath()
+      });
+    });
+  webhookTunnelTask = task;
+  return task;
+}
+
+/** Resolves once the latest tunnel start has settled (success or failure). */
+function whenWebhookSettled(): Promise<void> {
+  return webhookTunnelTask.catch(() => undefined);
 }
 
 function getBundledAssetsRoot(): string {
@@ -227,10 +247,14 @@ app.whenReady().then(async () => {
 
   try {
     applySettings(await loadSettings());
-    await startWebhookTunnel();
   } catch (error) {
-    console.error("[Vbee] Could not start webhook tunnel:", error);
+    console.error("[Settings] Could not load settings:", error);
   }
+  // The quick tunnel needs a network round-trip (often several seconds), so
+  // start it in the background instead of delaying the first window.
+  startWebhookTunnel().catch((error) => {
+    console.error("[Vbee] Could not start webhook tunnel:", error);
+  });
 
   const store = new ProjectStore({
     projectsDirectory: path.join(
@@ -256,6 +280,18 @@ app.whenReady().then(async () => {
       if (request.signal.aborted) {
         return new Response(null, { status: 499 });
       }
+      if (new URL(request.url).hostname === "project") {
+        return await handleProjectMediaRequest(
+          request,
+          (projectId, file) =>
+            resolveProjectMediaPath(
+              store.getProjectDirectory(projectId),
+              library.root,
+              projectId,
+              file
+            )
+        );
+      }
       return await handleAssetMediaRequest(request, library);
     } catch (error) {
       if (request.signal.aborted || isIgnorableStreamClosedError(error)) {
@@ -266,7 +302,8 @@ app.whenReady().then(async () => {
   });
 
   registerIpc(store, library, {
-    restartWebhook: startWebhookTunnel
+    restartWebhook: startWebhookTunnel,
+    whenWebhookReady: whenWebhookSettled
   });
   createWindow();
   setupAutoUpdater();

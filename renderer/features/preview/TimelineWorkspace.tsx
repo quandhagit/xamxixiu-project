@@ -1099,7 +1099,7 @@ export function TimelineWorkspace({
                   onChange={(next) => persistEditor(next)}
                   onDraftChange={persistDraftBurst}
                   onFlushDraft={commitBurstIfAny}
-                  mediaSources={previewAssets}
+                  projectId={projectId}
                   onShowBackgroundStart={() => preview.setPreviewTime(0)}
                   onChooseCustom={(clip) => {
                     if (
@@ -1377,7 +1377,7 @@ function ClipFadePanel({
   onChange,
   onDraftChange,
   onFlushDraft,
-  mediaSources,
+  projectId,
   onShowBackgroundStart,
   onChoose,
   onChooseCustom,
@@ -1393,8 +1393,7 @@ function ClipFadePanel({
   onChange: (project: TimelineProject) => void;
   onDraftChange?: (project: TimelineProject) => void;
   onFlushDraft?: () => void;
-  /** clip.file → playable URL, same map the preview player uses. */
-  mediaSources?: Record<string, string>;
+  projectId: string;
   /** Jump the preview to where the background starts showing. */
   onShowBackgroundStart?: () => void;
   onChoose: (target: TimelineAssetTarget) => void;
@@ -1544,15 +1543,12 @@ function ClipFadePanel({
       ) : null}
       {clip.trackId === "background" && clip.kind === "video" ? (
         <BackgroundStartPicker
-          src={mediaSources?.[clip.file]}
+          projectId={projectId}
+          file={clip.file}
           start={clip.trimIn}
           sourceDuration={clip.sourceDuration}
           timelineDuration={clip.duration}
           disabled={disabled}
-          onDraft={(start, sourceDuration) => {
-            draftChange(setBackgroundStart(project, start, sourceDuration));
-            onShowBackgroundStart?.();
-          }}
           onCommit={(start, sourceDuration) => {
             draftChange(setBackgroundStart(project, start, sourceDuration));
             onFlushDraft?.();

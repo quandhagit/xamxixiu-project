@@ -81,13 +81,51 @@ export async function handleAssetMediaRequest(
   if (!asset) {
     return new Response("Asset not found", { status: 404 });
   }
+  return serveMediaFile(request, asset.file);
+}
 
-  const { size } = await stat(asset.file);
-  const mimeType = mimeTypeFor(asset.file);
+/**
+ * `xammedia://project/?project=<id>&file=<timeline path>`: streams a project
+ * or library file with byte ranges, so a <video> can seek without loading
+ * the whole file into memory.
+ */
+export async function handleProjectMediaRequest(
+  request: Request,
+  resolveFile: (projectId: string, file: string) => Promise<string>
+): Promise<Response> {
+  const params = new URL(request.url).searchParams;
+  const projectId = params.get("project");
+  const file = params.get("file");
+  if (!projectId || !file) {
+    return new Response("Missing project or file", { status: 400 });
+  }
+  let resolved: string;
+  try {
+    resolved = await resolveFile(projectId, file);
+    await stat(resolved);
+  } catch {
+    return new Response("File not found", { status: 404 });
+  }
+  if (!MIME_TYPES[path.extname(resolved).toLowerCase()]) {
+    return new Response("Unsupported media type", { status: 415 });
+  }
+  // Project files (voice, regenerated media) can change under the same
+  // path, so never let Chromium serve a stale cached copy.
+  return serveMediaFile(request, resolved, { "Cache-Control": "no-store" });
+}
+
+async function serveMediaFile(
+  request: Request,
+  file: string,
+  extraHeaders: Record<string, string> = {}
+): Promise<Response> {
+  const { size } = await stat(file);
+  const mimeType = mimeTypeFor(file);
   const corsHeaders = {
     "Content-Type": mimeType,
     "Accept-Ranges": "bytes",
-    "Access-Control-Allow-Origin": "*"
+    "Access-Control-Allow-Origin": "*",
+    ...extraHeaders
   };
 
   if (size <= 0) {
@@ -112,7 +150,7 @@ export async function handleAssetMediaRequest(
   }
 
   const { start, end, status } = range;
-  const body = fileRangeBody(asset.file, start, end, request.signal);
+  const body = fileRangeBody(file, start, end, request.signal);
   if (!body) {
     return new Response(null, {
       status: 499,

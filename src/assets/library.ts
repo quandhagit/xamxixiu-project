@@ -306,7 +306,7 @@ export class AssetLibrary {
     const beforeCount = catalog.assets.length;
     await this.indexExistingFiles(catalog);
     if (created || migrated || catalog.assets.length !== beforeCount) {
-      await atomicWriteJson(this.catalogFile, catalog);
+      await this.writeCatalog(catalog);
     }
   }
 
@@ -326,8 +326,52 @@ export class AssetLibrary {
       .map(({ relativePath: _relativePath, ...asset }) => asset);
   }
 
+  /**
+   * Looks up one asset. Hot path: the xammedia:// protocol calls this for
+   * every (range) request while a video plays or seeks, so it reuses an
+   * in-memory id index (revalidated by the catalog file's mtime/size) and
+   * only checks that this one file still exists.
+   */
   async get(id: string): Promise<Asset | undefined> {
-    return (await this.list()).find((asset) => asset.id === id);
+    const index = await this.readIndex();
+    const entry = index.get(id);
+    if (!entry) {
+      return undefined;
+    }
+    try {
+      const asset = this.toAsset(entry);
+      await fs.access(asset.file);
+      return asset;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private catalogIndex?: {
+    mtimeMs: number;
+    size: number;
+    byId: Map<string, CatalogAsset>;
+  };
+
+  private async readIndex(): Promise<Map<string, CatalogAsset>> {
+    await this.initialize();
+    const { mtimeMs, size } = await fs.stat(this.catalogFile);
+    const cached = this.catalogIndex;
+    if (cached && cached.mtimeMs === mtimeMs && cached.size === size) {
+      return cached.byId;
+    }
+    const catalog = await this.readCatalog();
+    const byId = new Map(catalog.assets.map((entry) => [entry.id, entry]));
+    // Stat again after reading: readCatalog may have rewritten the file.
+    const after = await fs.stat(this.catalogFile);
+    this.catalogIndex = { mtimeMs: after.mtimeMs, size: after.size, byId };
+    return byId;
+  }
+
+  private async writeCatalog(catalog: AssetCatalog): Promise<void> {
+    this.catalogIndex = undefined;
+    await atomicWriteJson(this.catalogFile, catalog);
+    this.catalogIndex = undefined;
   }
 
   async importAssets(input: AssetImport): Promise<Asset[]> {
@@ -376,7 +420,7 @@ export class AssetLibrary {
       catalog.assets.push(entry);
       imported.push(this.toAsset(entry));
     }
-    await atomicWriteJson(this.catalogFile, catalog);
+    await this.writeCatalog(catalog);
     return imported;
   }
 
@@ -408,7 +452,7 @@ export class AssetLibrary {
       entry.spec = update.spec.trim() || undefined;
     }
     entry.updatedAt = new Date().toISOString();
-    await atomicWriteJson(this.catalogFile, catalog);
+    await this.writeCatalog(catalog);
     return this.toAsset(entry);
   }
 
@@ -420,7 +464,7 @@ export class AssetLibrary {
     }
     const [entry] = catalog.assets.splice(index, 1);
     await fs.rm(this.resolveRelative(entry.relativePath), { force: true });
-    await atomicWriteJson(this.catalogFile, catalog);
+    await this.writeCatalog(catalog);
   }
 
   async preview(id: string): Promise<{ mimeType: string; buffer: Buffer }> {
@@ -455,7 +499,7 @@ export class AssetLibrary {
       }
     }
     if (removedUsage) {
-      await atomicWriteJson(this.catalogFile, parsed);
+      await this.writeCatalog(parsed);
     }
     return parsed;
   }

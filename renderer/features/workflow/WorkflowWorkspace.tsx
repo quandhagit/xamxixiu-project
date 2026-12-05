@@ -29,11 +29,13 @@ import {
   resolveTopicTitleVoiceEnabled
 } from "../../../src/timeline/topic-constants";
 import {
+  isStreamedPreviewFile,
   mergePreviewAssetMap,
   missingPreviewFiles,
   previewFilesChanged
 } from "../../../src/timeline/persist";
 import type { TimelineProject } from "../../../src/timeline/project";
+import { projectMediaSrc } from "../preview/asset-media";
 import { createDefaultAnalysis } from "../../../src/ai/default-analysis";
 import type { SpeechTextDiff } from "../../../src/comments/clean-speech-text";
 import { Button } from "../ui/Button";
@@ -339,6 +341,9 @@ export function WorkflowWorkspace({
     }
     const entries = await Promise.all(
       missing.map(async (source) => {
+        if (isStreamedPreviewFile(source)) {
+          return [source, projectMediaSrc(project.id, source)] as const;
+        }
         try {
           const dataUrl =
             await window.xamxixiu.getPreviewAsset(

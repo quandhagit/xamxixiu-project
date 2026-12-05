@@ -19,6 +19,25 @@ export function clipPreviewFiles(
   ].sort();
 }
 
+const STREAMED_PREVIEW_EXTENSIONS = new Set([
+  ".mp4",
+  ".mov",
+  ".webm",
+  ".mp3",
+  ".wav",
+  ".m4a"
+]);
+
+/**
+ * Video and audio are streamed to the preview (byte ranges) instead of being
+ * inlined as base64: backgrounds can be hundreds of MB. Images stay inline,
+ * they are small and the topic title card is generated on request.
+ */
+export function isStreamedPreviewFile(file: string): boolean {
+  const match = /\.[^./\\]+$/.exec(file.trim().toLowerCase());
+  return match ? STREAMED_PREVIEW_EXTENSIONS.has(match[0]) : false;
+}
+
 export function missingPreviewFiles(
   current: Record<string, string>,
   needed: string[]
