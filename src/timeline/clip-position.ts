@@ -114,3 +114,33 @@ export function clipScaleFromCornerDrag(input: {
   const next = input.startScale * (distance / startDistance);
   return Math.round(clampClipScale(next, input.startScale) * 1000) / 1000;
 }
+
+/** Screen pixels within which a dragged clip snaps to the frame center. */
+export const PREVIEW_SNAP_THRESHOLD_PX = 8;
+
+/**
+ * Snaps a clip center (x/y in -1..1, 0 = frame center) to the frame's
+ * vertical and/or horizontal center line when it is close enough.
+ */
+export function snapClipToCenter(input: {
+  x: number;
+  y: number;
+  stageWidth: number;
+  stageHeight: number;
+  thresholdPx?: number;
+}): { x: number; y: number; snapX: boolean; snapY: boolean } {
+  const threshold = input.thresholdPx ?? PREVIEW_SNAP_THRESHOLD_PX;
+  // x spans the stage width as -1..1, so 1 px = 2 / width in axis units.
+  const snapX =
+    input.stageWidth > 0 &&
+    Math.abs(input.x) * (input.stageWidth / 2) <= threshold;
+  const snapY =
+    input.stageHeight > 0 &&
+    Math.abs(input.y) * (input.stageHeight / 2) <= threshold;
+  return {
+    x: snapX ? 0 : input.x,
+    y: snapY ? 0 : input.y,
+    snapX,
+    snapY
+  };
+}

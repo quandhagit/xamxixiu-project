@@ -14,6 +14,10 @@ import {
   Volume2
 } from "lucide-react";
 import type { TimelineProject } from "../../../src/timeline/project";
+import {
+  ASSET_DRAG_MIME,
+  hasDraggedAsset
+} from "../assets/project-asset-import";
 import type { VideoTimeline } from "../../../src/types";
 import {
   commentIndexForWindow,
@@ -92,6 +96,12 @@ interface TimelineTracksProps {
     commentIndex: number;
   }) => void;
   onAddBeep?: (time: number) => void;
+  /** A project asset dragged from the assets panel onto a lane. */
+  onDropAsset?: (next: {
+    assetId: string;
+    time: number;
+    commentIndex: number;
+  }) => void;
   onClearCustom?: () => void;
   customPending?: boolean;
   onDragStart?: () => void;
@@ -219,6 +229,7 @@ function TimelineTracksComponent({
   onTrimClip,
   onSelectClip,
   onAddCustom,
+  onDropAsset,
   onAddBeep,
   onClearCustom,
   customPending = false,
@@ -266,6 +277,11 @@ function TimelineTracksComponent({
   const frame = useRef(0);
   const moved = useRef(false);
   const [menu, setMenu] = useState<ClipContextMenu>();
+  const [assetDropHint, setAssetDropHint] = useState<{
+    trackId: string;
+    time: number;
+    valid: boolean;
+  }>();
   const menuRef = useRef<HTMLDivElement>(null);
   const ppsRef = useRef(pixelsPerSecond);
   const callbacksRef = useRef({
@@ -762,6 +778,53 @@ function TimelineTracksComponent({
                   trackFocusTintClass(track.id, focused) ?? "bg-transparent"
                 ].join(" ")}
                 style={{ height: laneHeight }}
+                onDragOver={(event) => {
+                  if (
+                    !onDropAsset ||
+                    disabled ||
+                    !timelineProject ||
+                    !isCustomOverlayTrack(track.id) ||
+                    !hasDraggedAsset(event.dataTransfer)
+                  ) {
+                    return;
+                  }
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = "copy";
+                  const time = timeFromEvent(event);
+                  setAssetDropHint({
+                    trackId: track.id,
+                    time,
+                    valid: Boolean(sceneWindowAt(timelineProject, time))
+                  });
+                }}
+                onDragLeave={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                    setAssetDropHint(undefined);
+                  }
+                }}
+                onDrop={(event) => {
+                  setAssetDropHint(undefined);
+                  if (
+                    !onDropAsset ||
+                    disabled ||
+                    !timelineProject ||
+                    !hasDraggedAsset(event.dataTransfer)
+                  ) {
+                    return;
+                  }
+                  event.preventDefault();
+                  const assetId = event.dataTransfer.getData(ASSET_DRAG_MIME);
+                  const time = timeFromEvent(event);
+                  const window = sceneWindowAt(timelineProject, time);
+                  if (!assetId || !window) {
+                    return;
+                  }
+                  onDropAsset({
+                    assetId,
+                    time,
+                    commentIndex: commentIndexForWindow(window)
+                  });
+                }}
                 onClick={(event) => {
                   const time = timeFromEvent(event);
                   onSeek(time);
@@ -788,6 +851,15 @@ function TimelineTracksComponent({
                   onClearCustom?.();
                 }}
               >
+                {assetDropHint?.trackId === track.id ? (
+                  <div
+                    className={[
+                      "pointer-events-none absolute inset-y-0 z-30 w-0.5",
+                      assetDropHint.valid ? "bg-accent" : "bg-danger"
+                    ].join(" ")}
+                    style={{ left: assetDropHint.time * pixelsPerSecond }}
+                  />
+                ) : null}
                 {track.clips.map((clip) => {
                   const peaks =
                     isAudioTrack(track.id) && clip.file

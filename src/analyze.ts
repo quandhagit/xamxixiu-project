@@ -20,10 +20,10 @@ import {
   reactionMemeAssets,
   reactionSfxAssets,
   sanitizeAnalysis,
-  toPromptAsset,
   topicMemeAssets
 } from "./assets/prompt-catalog.js";
 import { applyMiddleCommentTransitionSfx } from "./ai/meme-rules.js";
+import { memeCatalogSection, memeSelectionRules } from "./ai/meme-prompt.js";
 
 const VOICE_OPTIONS = VOICE_POOL.map(
   (voice) => ({
@@ -93,12 +93,8 @@ Use meme reactions mainly when the content is:
 For humorous or entertainment-oriented content, use memes frequently.
 
 For approximately ${ANALYZE_TARGET_COMMENT_COUNT} comments:
-- When the content is reaction-friendly, target roughly 65% of those comments
-  as video memes (count of comments, not overlay duration).
-- The remaining roughly 35% may use an image meme paired with an SFX, or an
-  SFX-only transition.
-- These are editing targets, not hard rules. Do not force a meme when
-  it does not fit the content.
+- Follow the DENSITY and HOW TO PICK A MEME rules in MEME ASSET SELECTION.
+  Do not force a meme when it does not fit the content.
 - Reaction SFX (boom, slap, record-scratch, etc.) should be used more
   selectively. Approximately 4–7 comments may have reaction SFX.
 - Video memes do not need SFX. When selecting a video meme, set
@@ -359,19 +355,11 @@ REACTION DENSITY
 
 For HUMOROUS / SARCASTIC / ENTERTAINMENT content:
 
-Target roughly 65% of reaction-friendly comments as video memes
-(comment count, not overlay duration).
-The remaining roughly 35% can use image meme + SFX or SFX-only.
-
-Examples:
-- 10 meme reactions → approximately 6–7 video memes
-- 12 meme reactions → approximately 7–8 video memes
-- 15 meme reactions → approximately 9–10 video memes
-
-Meme density is a target, NOT an absolute rule.
+Use memes on most reaction-friendly comments (see DENSITY in MEME ASSET
+SELECTION). Density is a target, NOT an absolute rule.
 
 Prioritize editing quality and natural comedic timing over
-hitting the exact percentage.
+hitting a percentage.
 
 Never add a meme merely to satisfy the percentage.
 
@@ -514,9 +502,9 @@ FINAL CHECK BEFORE OUTPUT
    sensitive, or storytelling-focused?
    → If YES, do NOT force memes.
 
-3. If memes are appropriate, target roughly 65% of comments as video memes
-   and use image memes only with a specific sfxAssetId. Video memes must
-   have no SFX.
+3. Every chosen meme must fit the comment's comedic moment, caption and
+   examples (see HOW TO PICK A MEME). Image memes need a specific
+   sfxAssetId. Video memes must have no SFX.
 
 4. Reaction SFX should be more selective than memes, except that image
    memes require a paired sfxAssetId.
@@ -591,11 +579,10 @@ export async function runAnalyze(
     JSON.parse(threadContent) as ThreadData;
   const selectableMemes = reactionMemeAssets(assets);
   const selectableSfx = reactionSfxAssets(assets);
-  const topicMemeIds = topicMemeAssets(assets).map(
-    (asset) => asset.id
-  );
-  const memeAssetOptions = selectableMemes.map(toPromptAsset);
-  const sfxAssetOptions = selectableSfx.map(toPromptAsset);
+  const topicMemes = topicMemeAssets(assets);
+  const videoCount = selectableMemes.filter(
+    (asset) => asset.mediaKind === "video"
+  ).length;
   const transitionSfxIds = selectableSfx
     .filter((asset) => asset.category === "transition")
     .map((asset) => asset.id);
@@ -615,14 +602,11 @@ ${SYSTEM_PROMPT}
 AVAILABLE VOICES:
 ${JSON.stringify(VOICE_OPTIONS, null, 2)}
 
-AVAILABLE MEME ASSETS:
-${JSON.stringify(memeAssetOptions, null, 2)}
-
-AVAILABLE SFX ASSETS:
-${JSON.stringify(sfxAssetOptions, null, 2)}
-
-AVAILABLE TOPIC MEMES:
-${JSON.stringify(topicMemeIds, null, 2)}
+${memeCatalogSection({
+    memes: selectableMemes,
+    sfx: selectableSfx,
+    topicMemes
+  })}
 
 VOICE SELECTION:
 - Select voiceId only from AVAILABLE VOICES.
@@ -634,16 +618,16 @@ VOICE SELECTION:
 - If AVAILABLE TOPIC MEMES is empty, return topicMemeId as null.
 
 MEME ASSET SELECTION:
-- Read use/when/avoid of each AVAILABLE MEME ASSET before choosing it.
+${memeSelectionRules({
+    videoCount,
+    imageCount: selectableMemes.length - videoCount
+  })}
+
 - For a meme reaction, select exactly one memeAssetId from AVAILABLE MEME ASSETS.
-- Choose the asset whose use/when/avoid best matches the specific comment and
-  intended editing effect; do not choose only from the emotion or category label.
-- A video asset has kind "video". Prefer video assets for approximately
-  65% of reaction-friendly comments when the content is reaction-friendly.
 - Video assets do not need SFX. If memeAssetId is a video, set sfxAssetId
   and sfxCategory to null.
 - An image asset has kind "image" and MUST have a non-null sfxAssetId from
-  AVAILABLE SFX ASSETS.
+  AVAILABLE SFX ASSETS. Prefer the image asset's "sfx" category when given.
 - If no meme is appropriate, set memeAssetId and memeCategory to null.
 - If a middle comment has no meme and no video, set sfxCategory to
   "transition" and sfxAssetId to a transition asset. Do not leave that

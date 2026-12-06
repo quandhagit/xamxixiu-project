@@ -102,10 +102,14 @@ import {
   AssetPickerDialog
 } from "./AssetPickerDialog";
 import { BackgroundStartPicker } from "./BackgroundStartPicker";
+import { ProjectAssetsPanel } from "../assets/ProjectAssetsPanel";
+import { useProjectAssets } from "../assets/project-asset-import";
 import { assetMediaSrc } from "./asset-media";
 import {
   assetsForTarget,
+  customTrackForAsset,
   pickerTitle,
+  projectAssetsForTarget,
   selectedAssetId
 } from "./asset-picker";
 import { probeMediaDuration } from "./media-duration";
@@ -119,6 +123,7 @@ import {
   isAudioTrack,
   reactionAddLabel,
   reactionAddTargets,
+  targetFromProjectClip,
   type TimelineTrackClip
 } from "./timeline-tracks";
 import { TimelineTracks } from "./TimelineTracks";
@@ -127,6 +132,7 @@ import { useTimelinePreview } from "./use-timeline-preview";
 import { useErrorToast } from "../app/ErrorToast";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
+import { AiMemeProgressDialog } from "./AiMemeProgressDialog";
 import { Textarea } from "../ui/Textarea";
 
 const TIMELINE_PANE_MIN = 180;
@@ -180,6 +186,7 @@ export function TimelineWorkspace({
   onCreateTimeline
 }: TimelineWorkspaceProps): React.ReactElement {
   const [library, setLibrary] = useState<Asset[]>([]);
+  const projectAssets = useProjectAssets(projectId, visible);
   const [target, setTarget] = useState<TimelineAssetTarget>();
   const [customSlot, setCustomSlot] = useState<{
     trackId: "meme" | "video" | "sfx";
@@ -196,6 +203,9 @@ export function TimelineWorkspace({
   }>();
   const [editingTitle, setEditingTitle] = useState<string>();
   const [replacing, setReplacing] = useState(false);
+  const [suggestingMemes, setSuggestingMemes] = useState(false);
+  /** Bumped on cancel so a late answer from a cancelled run is ignored. */
+  const memeSuggestRunRef = useRef(0);
   const [exporting, setExporting] = useState(false);
   const [editorMounted, setEditorMounted] = useState(false);
   const [editorReady, setEditorReady] = useState(false);
@@ -369,6 +379,101 @@ export function TimelineWorkspace({
     () => (pickerTarget ? assetsForTarget(library, pickerTarget) : []),
     [library, pickerTarget]
   );
+  const pickerProjectAssets = useMemo(
+    () =>
+      pickerTarget
+        ? projectAssetsForTarget(projectAssets.assets, pickerTarget)
+        : [],
+    [projectAssets.assets, pickerTarget]
+  );
+  const pickerShowsProject =
+    !!pickerTarget &&
+    pickerTarget.kind !== "background" &&
+    pickerTarget.kind !== "music" &&
+    pickerTarget.kind !== "topic-title";
+  const selectedEditorClip = selectedClipId
+    ? (draftRef.current ?? timelineProject)?.clips.find(
+      (clip) => clip.id === selectedClipId
+    )
+    : undefined;
+
+  /** What clicking a project asset does right now, if anything. */
+  function projectAssetUse(asset: Asset):
+    | { label: string; run: () => void }
+    | undefined {
+    const track = customTrackForAsset(asset);
+    if (customSlot && !selectedClipId) {
+      if (customSlot.trackId !== track) {
+        return undefined;
+      }
+      return {
+        label: "Thêm vào chỗ đã chọn",
+        run: () =>
+          void commitCustomAsset(asset, {
+            mode: "add",
+            trackId: track,
+            commentIndex: customSlot.commentIndex,
+            start: customSlot.start
+          })
+      };
+    }
+    const clip = selectedEditorClip;
+    if (!clip) {
+      return undefined;
+    }
+    if (isCustomOverlay(clip)) {
+      if (clip.trackId !== track) {
+        return undefined;
+      }
+      return {
+        label: "Thay clip đang chọn",
+        run: () =>
+          void commitCustomAsset(asset, {
+            mode: "replace",
+            trackId: track,
+            clipId: clip.id,
+            commentIndex: clip.commentIndex ?? undefined
+          })
+      };
+    }
+    const clipTarget = targetFromProjectClip(clip);
+    if (
+      !clipTarget ||
+      projectAssetsForTarget([asset], clipTarget).length === 0
+    ) {
+      return undefined;
+    }
+    return {
+      label: "Thay clip đang chọn",
+      run: () => void replaceAsset(clipTarget, asset.id)
+    };
+  }
+
+  const panelUseLabel = customSlot && !selectedClipId
+    ? "Thêm vào chỗ đã chọn"
+    : selectedEditorClip
+      ? "Thay clip đang chọn"
+      : undefined;
+
+  function dropProjectAsset(next: {
+    assetId: string;
+    time: number;
+    commentIndex: number;
+  }): void {
+    const asset = projectAssets.assets.find((item) => item.id === next.assetId);
+    if (!asset) {
+      return;
+    }
+    setTarget(undefined);
+    setCustomSlot(undefined);
+    setBeepSlot(undefined);
+    void commitCustomAsset(asset, {
+      mode: "add",
+      trackId: customTrackForAsset(asset),
+      commentIndex: next.commentIndex,
+      start: next.time
+    });
+  }
 
   async function updateTopicIntro(update: {
     topicTitle?: string;
@@ -539,8 +644,10 @@ export function TimelineWorkspace({
     return writeTimeline(next);
   }
 
-  async function commitCustomAsset(asset: Asset): Promise<void> {
-    const pick = customPick;
+  async function commitCustomAsset(
+    asset: Asset,
+    pick: typeof customPick = customPick
+  ): Promise<void> {
     const current = draftRef.current ?? timelineProject;
     setCustomPick(undefined);
     setCustomSlot(undefined);
@@ -701,22 +808,52 @@ export function TimelineWorkspace({
   }
 
   async function suggestTimelineMemes(): Promise<void> {
+    const run = memeSuggestRunRef.current + 1;
+    memeSuggestRunRef.current = run;
     setReplacing(true);
+    setSuggestingMemes(true);
     setError(undefined);
     try {
       const previous = draftRef.current ?? timelineProject;
       const project = await window.xamxixiu.suggestMemes(projectId);
+      if (run !== memeSuggestRunRef.current) {
+        return;
+      }
       if (previous) {
         setHistory((current) => pushHistory(current, previous));
       }
       await onProjectUpdated(project);
     } catch (reason: unknown) {
+      if (run !== memeSuggestRunRef.current) {
+        return;
+      }
       setError(
         reason instanceof Error ? reason.message : "AI chọn meme thất bại."
       );
     } finally {
-      setReplacing(false);
+      if (run === memeSuggestRunRef.current) {
+        setReplacing(false);
+        setSuggestingMemes(false);
+      }
     }
+  }
+
+  async function cancelTimelineMemes(): Promise<void> {
+    const run = memeSuggestRunRef.current;
+    let stopped = true;
+    if (typeof window.xamxixiu.cancelSuggestMemes === "function") {
+      // false: the AI already answered and the result is being saved, so
+      // keep waiting for it rather than showing a timeline that is out of date.
+      stopped = await window.xamxixiu
+        .cancelSuggestMemes(projectId)
+        .catch(() => true);
+    }
+    if (!stopped || run !== memeSuggestRunRef.current) {
+      return;
+    }
+    memeSuggestRunRef.current = run + 1;
+    setReplacing(false);
+    setSuggestingMemes(false);
   }
 
   async function clearTimelineMemes(): Promise<void> {
@@ -971,6 +1108,13 @@ export function TimelineWorkspace({
           className="flex min-h-0 flex-1 flex-col gap-2 p-2"
         >
           <div className="flex min-h-0 flex-1 gap-3 overflow-hidden">
+            <ProjectAssetsPanel
+              state={projectAssets}
+              active={visible}
+              useLabel={panelUseLabel}
+              canUse={(asset) => Boolean(projectAssetUse(asset))}
+              onUse={(asset) => projectAssetUse(asset)?.run()}
+            />
             <HyperframesPlayer
               project={editorProject}
               assets={previewAssets}
@@ -1205,6 +1349,7 @@ export function TimelineWorkspace({
                     commentIndex
                   });
                 }}
+                onDropAsset={dropProjectAsset}
                 onAddBeep={(time) => {
                   setTarget(undefined);
                   setCustomPick(undefined);
@@ -1264,6 +1409,12 @@ export function TimelineWorkspace({
           </p>
         </div>
       )}
+
+      <AiMemeProgressDialog
+        open={suggestingMemes}
+        commentCount={analysis?.reactions?.length}
+        onCancel={() => void cancelTimelineMemes()}
+      />
 
       <Dialog
         open={editingTitle !== undefined}
@@ -1327,13 +1478,26 @@ export function TimelineWorkspace({
         open={Boolean(pickerTarget)}
         title={pickerTarget ? pickerTitle(pickerTarget) : ""}
         assets={pickerAssets}
+        projectAssets={pickerShowsProject ? pickerProjectAssets : undefined}
+        onChooseProjectFiles={() => {
+          const kind =
+            pickerTarget?.kind === "sfx"
+              ? "audio"
+              : pickerTarget?.kind === "video"
+                ? "video"
+                : pickerTarget?.kind === "meme"
+                  ? "image"
+                  : undefined;
+          void projectAssets.chooseFiles(kind);
+        }}
+        onDropProjectFiles={(files) => void projectAssets.importFiles(files)}
         selectedId={
           customPick
             ? undefined
             : target
               ? selectedAssetId(target, analysis, reactions, {
                 clips: (draftRef.current ?? timelineProject)?.clips,
-                assets: pickerAssets
+                assets: [...pickerAssets, ...pickerProjectAssets]
               })
               : undefined
         }
@@ -1357,7 +1521,7 @@ export function TimelineWorkspace({
             canRemoveTimelineAsset(target) &&
             selectedAssetId(target, analysis, reactions, {
               clips: (draftRef.current ?? timelineProject)?.clips,
-              assets: pickerAssets
+              assets: [...pickerAssets, ...pickerProjectAssets]
             })
             ? () => void replaceAsset(target, null)
             : undefined

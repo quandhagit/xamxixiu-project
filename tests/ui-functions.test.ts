@@ -163,6 +163,7 @@ import {
   CLIP_SCALE_LIMITS,
   clipPositionFromPointer,
   clipScaleFromCornerDrag,
+  snapClipToCenter,
   overlayRestLeftPercent,
   overlayRestTopPercent
 } from "../src/timeline/clip-position";
@@ -199,7 +200,22 @@ import {
   watermarkTravel
 } from "../src/watermark-style";
 import { applyMemeSuggestions } from "../src/ai/suggest-memes";
-import { sanitizeAnalysis } from "../src/assets/prompt-catalog";
+import {
+  formatPromptAssets,
+  sanitizeAnalysis,
+  toPromptAsset
+} from "../src/assets/prompt-catalog";
+import { isVietnameseSpec, parseAssetSpec } from "../src/assets/asset-spec";
+import {
+  MIN_CONFIDENT_SCORE,
+  normalizeViText,
+  scoreAssetForText,
+  tokenizeAssetQuery
+} from "../src/assets/score-asset";
+import { validateVietnameseSpec } from "../src/ai/vietnamize-asset-specs";
+import { formatCommentsForMemePrompt, memeSelectionRules } from "../src/ai/meme-prompt";
+import { AiCancelledError, cancellableDelay } from "../src/ai/cancel";
+import { generateJsonWithRetry } from "../src/ai/json";
 import {
   isBulkClearableOverlayClip,
   isCommentMemeOrSfxClip,
@@ -3472,6 +3488,12 @@ describe("timeline preview chrome", () => {
       /setPreviewPlaying\(false\)/
     );
     assert.match(previewFrameClass("docked"), /52vh/);
+    // Docked preview: frame no longer clips, a side pasteboard shows
+    // meme/video overflow (scale > 1) dimmed.
+    assert.match(previewFrameClass("docked"), /overflow-visible/);
+    assert.match(previewHostClass("docked"), /overflow-hidden/);
+    assert.match(previewHostClass("docked"), /px-16/);
+    assert.match(previewFrameClass("native"), /overflow-hidden/);
     assert.doesNotMatch(previewFrameClass("docked"), /38vh/);
     assert.match(previewHostClass("overlay"), /fixed inset-0/);
     assert.match(previewFrameClass("native"), /100dvh/);
@@ -4824,6 +4846,282 @@ describe("AI meme suggestions", () => {
       next.reactions.every((reaction) => !reaction.memeAssetId),
       true
     );
+  });
+});
+
+describe("Vietnamese meme specs", () => {
+  const vietnameseSpec = `# Mày xạo với tao đúng không
+
+## Thông tin
+
+- Chữ/thoại trong meme: "Cái gì đó? Mày xạo với tao đúng không?"
+- Hình ảnh: Ông chú nheo mắt, chỉ tay.
+- Khoảnh khắc: bóc phốt, nghi ngờ
+- Dùng khi: Comment nghi người khác đang bịa chuyện.
+- Comment mẫu: "xạo vừa thôi"; "bịa à"; "nghe sai sai"; "ai tin nổi"
+- Không dùng khi: Đồng tình thật lòng, chuyện buồn thật.
+- Phân biệt với: video/06-cat-loading (đơ, chưa hiểu)
+- Sắc thái: nghi ngờ / đối chất
+- Độ mạnh: 0.75
+- SFX gợi ý: không
+
+## Ghi chú chọn
+
+Đập vào câu khoe khoang khó tin.`;
+
+  const englishSpec = `# Orange cat thumbs up
+
+## Asset
+
+- Best for: Orange cat giving a deadpan thumbs-up.
+- Tone: agree / dry
+- Intensity: 0.55
+- Works with comments that: Comment gật gù, 'ok được đó', 'chuẩn'.
+- Do not use when: agree-02 (cute sparkle thumbs-up).
+- Suggested SFX: ding
+- Suggested animation: none
+
+## Selection guidance
+
+Dry approval, not hype.`;
+
+  it("reads every field of the Vietnamese template", () => {
+    const fields = parseAssetSpec(vietnameseSpec);
+    assert.equal(fields.title, "Mày xạo với tao đúng không");
+    assert.equal(fields.caption, "Cái gì đó? Mày xạo với tao đúng không?");
+    assert.deepEqual(fields.beats, ["bóc phốt", "nghi ngờ"]);
+    assert.deepEqual(fields.examples, [
+      "xạo vừa thôi",
+      "bịa à",
+      "nghe sai sai",
+      "ai tin nổi"
+    ]);
+    assert.equal(fields.when, "Comment nghi người khác đang bịa chuyện.");
+    assert.match(fields.avoid ?? "", /Đồng tình/);
+    assert.match(fields.siblings ?? "", /cat-loading/);
+    assert.equal(fields.intensity, 0.75);
+    assert.equal(fields.sfx, undefined);
+    assert.equal(fields.guidance, "Đập vào câu khoe khoang khó tin.");
+    assert.equal(isVietnameseSpec(vietnameseSpec), true);
+  });
+
+  it("still reads the old English labels, title and guidance", () => {
+    const fields = parseAssetSpec(englishSpec);
+    assert.equal(fields.title, "Orange cat thumbs up");
+    assert.match(fields.visual ?? "", /deadpan thumbs-up/);
+    assert.match(fields.when ?? "", /gật gù/);
+    assert.equal(fields.sfx, "ding");
+    assert.equal(fields.guidance, "Dry approval, not hype.");
+    assert.equal(isVietnameseSpec(englishSpec), false);
+  });
+
+  it("puts name, caption, beats and examples in the prompt asset", () => {
+    const meme = asset({
+      id: "video/05-xao",
+      type: "meme",
+      mediaKind: "video",
+      category: "video",
+      spec: vietnameseSpec
+    });
+    const prompt = toPromptAsset(meme);
+    assert.equal(prompt.name, "Mày xạo với tao đúng không");
+    assert.equal(prompt.caption, "Cái gì đó? Mày xạo với tao đúng không?");
+    assert.deepEqual(prompt.beats, ["bóc phốt", "nghi ngờ"]);
+    assert.equal(prompt.examples?.length, 4);
+    const lines = formatPromptAssets([meme, meme]).split("\n");
+    assert.equal(lines.length, 2);
+    assert.equal(JSON.parse(lines[0]).id, "video/05-xao");
+  });
+
+  it("checks a rewritten spec before it is saved", () => {
+    assert.deepEqual(validateVietnameseSpec({ type: "meme" }, vietnameseSpec), []);
+    assert.ok(validateVietnameseSpec({ type: "meme" }, englishSpec).length > 0);
+  });
+});
+
+describe("Vietnamese keyword scoring", () => {
+  it("expands emoji and teencode and drops diacritics", () => {
+    assert.equal(normalizeViText("k bik j =))"), "khong biet gi cuoi");
+    assert.deepEqual(tokenizeAssetQuery("Đúng rồi, chuẩn luôn"), ["dung", "chuan"]);
+    assert.deepEqual(tokenizeAssetQuery("kkkk 💀"), ["cuoi", "cuoi", "chet"]);
+  });
+
+  it("ranks the meme whose example comments sound like the comment", () => {
+    const liar = asset({
+      id: "video/xao",
+      type: "meme",
+      mediaKind: "video",
+      category: "video",
+      spec: "# Xạo\n- Khoảnh khắc: bóc phốt\n- Dùng khi: bịa chuyện\n- Comment mẫu: \"xạo vừa thôi\"; \"bịa à\"\n- Không dùng khi: buồn thật"
+    });
+    const crying = asset({
+      id: "video/khoc",
+      type: "meme",
+      mediaKind: "video",
+      category: "video",
+      spec: "# Khóc\n- Khoảnh khắc: buồn hài\n- Dùng khi: thất bại hài hước\n- Comment mẫu: \"toang rồi\"; \"khóc thét\"\n- Không dùng khi: bịa chuyện, xạo"
+    });
+    const query = "Xạo vừa thôi bạn ơi =))";
+    assert.ok(scoreAssetForText(liar, query) >= MIN_CONFIDENT_SCORE);
+    assert.ok(scoreAssetForText(liar, query) > scoreAssetForText(crying, query));
+    assert.ok(scoreAssetForText(crying, query) < MIN_CONFIDENT_SCORE);
+  });
+
+  it("does not fill a comment with a meme that barely matches", () => {
+    const next = applyMemeSuggestions(
+      analysis({
+        tone: "casual",
+        reactions: [0, 1].map((commentIndex) => ({
+          commentIndex,
+          emotion: "neutral" as const,
+          memeCategory: null,
+          sfxCategory: null,
+          memeAssetId: null,
+          sfxAssetId: null,
+          animation: "none" as const,
+          duration: 1
+        }))
+      }),
+      { reactions: [] },
+      [
+        asset({ id: "meme-a", type: "meme", mediaKind: "image", category: "happy" }),
+        asset({ id: "sfx-a", type: "sfx", mediaKind: "audio", category: "boom" })
+      ],
+      [0, 1],
+      [
+        { commentIndex: 0, text: "hôm nay trời mưa" },
+        { commentIndex: 1, text: "tôi đi làm muộn" }
+      ]
+    );
+    assert.equal(next.reactions.every((reaction) => !reaction.memeAssetId), true);
+  });
+
+  it("keeps the AI's choice to leave a comment without a meme", () => {
+    const next = applyMemeSuggestions(
+      analysis({
+        tone: "casual",
+        reactions: [0].map((commentIndex) => ({
+          commentIndex,
+          emotion: "neutral" as const,
+          memeCategory: null,
+          sfxCategory: null,
+          memeAssetId: null,
+          sfxAssetId: null,
+          animation: "none" as const,
+          duration: 1
+        }))
+      }),
+      { reactions: [{ commentIndex: 0, memeAssetId: null }] },
+      [
+        asset({ id: "meme-laugh", type: "meme", mediaKind: "image", category: "laughing", tags: ["cười"] }),
+        asset({ id: "sfx-a", type: "sfx", mediaKind: "audio", category: "boom" })
+      ],
+      [0],
+      [{ commentIndex: 0, text: "cười xỉu =))" }]
+    );
+    assert.equal(next.reactions[0]?.memeAssetId, null);
+  });
+
+  it("pairs an image meme with its suggested SFX, never a transition", () => {
+    const next = applyMemeSuggestions(
+      analysis({
+        tone: "casual",
+        reactions: [0].map((commentIndex) => ({
+          commentIndex,
+          emotion: "neutral" as const,
+          memeCategory: null,
+          sfxCategory: null,
+          memeAssetId: null,
+          sfxAssetId: null,
+          animation: "none" as const,
+          duration: 1
+        }))
+      }),
+      { reactions: [] },
+      [
+        asset({
+          id: "meme-ok",
+          type: "meme",
+          mediaKind: "image",
+          category: "agree",
+          spec: "- Comment mẫu: \"chuẩn luôn\"; \"đúng rồi\"\n- SFX gợi ý: ding"
+        }),
+        asset({ id: "a-transition", type: "sfx", mediaKind: "audio", category: "transition" }),
+        asset({ id: "b-boom", type: "sfx", mediaKind: "audio", category: "boom" }),
+        asset({ id: "c-ding", type: "sfx", mediaKind: "audio", category: "ding" })
+      ],
+      [0],
+      [{ commentIndex: 0, text: "chuẩn luôn" }]
+    );
+    assert.equal(next.reactions[0]?.memeAssetId, "meme-ok");
+    assert.equal(next.reactions[0]?.sfxAssetId, "c-ding");
+  });
+});
+
+describe("shared meme prompt", () => {
+  it("has no fixed video ratio and explains Vietnamese slang", () => {
+    const rules = memeSelectionRules({ videoCount: 5, imageCount: 5 });
+    assert.doesNotMatch(rules, /65%/);
+    assert.match(rules, /prefer the video/);
+    assert.match(rules, /teencode/);
+    assert.match(rules, /A wrong meme is\s+worse than no meme/);
+  });
+
+  it("shows which comment a reply answers", () => {
+    const text = formatCommentsForMemePrompt([
+      { index: 0, comment: { text: "gốc" } as never },
+      { index: 1, comment: { text: "trả lời", parentCommentIndex: 0 } as never }
+    ]);
+    assert.equal(text, "Comment 0: gốc\nComment 1 (trả lời comment 0): trả lời");
+  });
+});
+
+describe("cancel AI meme picking", () => {
+  it("stops before calling the AI when already cancelled", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await assert.rejects(
+      generateJsonWithRetry("{}", undefined, { signal: controller.signal }),
+      AiCancelledError
+    );
+  });
+
+  it("ends a retry wait as soon as it is cancelled", async () => {
+    const controller = new AbortController();
+    const started = Date.now();
+    const wait = cancellableDelay(10_000, controller.signal);
+    controller.abort();
+    await assert.rejects(wait, AiCancelledError);
+    assert.ok(Date.now() - started < 1000);
+  });
+
+  it("wires a cancel channel that aborts the running suggestion", () => {
+    const ipc = readFileSync(path.join(repoRoot, "src/electron/ipc.ts"), "utf8");
+    const handler = ipc.slice(ipc.indexOf('"project:suggest-memes"'));
+    assert.match(handler, /suggestMemes\(directory, existing, \{ signal \}\)/);
+    // The cancel check sits between the AI answer and saving the analysis.
+    assert.ok(
+      handler.indexOf("throwIfCancelled(signal)") <
+        handler.indexOf("store.saveAnalysis(projectId, analysis)")
+    );
+    assert.match(ipc, /"project:cancel-suggest-memes"[\s\S]*?controller\.abort\(\)/);
+    const preload = readFileSync(path.join(repoRoot, "src/electron/preload.ts"), "utf8");
+    assert.match(preload, /cancelSuggestMemes[\s\S]*?"project:cancel-suggest-memes"/);
+  });
+
+  it("shows a loading dialog with a cancel button while AI picks memes", () => {
+    const workspace = readFileSync(
+      path.join(repoRoot, "renderer/features/preview/TimelineWorkspace.tsx"),
+      "utf8"
+    );
+    assert.match(workspace, /<AiMemeProgressDialog[\s\S]*?open=\{suggestingMemes\}/);
+    assert.match(workspace, /cancelSuggestMemes\(projectId\)/);
+    const dialog = readFileSync(
+      path.join(repoRoot, "renderer/features/preview/AiMemeProgressDialog.tsx"),
+      "utf8"
+    );
+    assert.match(dialog, /dismissOnBackdrop=\{false\}/);
+    assert.match(dialog, /onClick=\{onCancel\}[\s\S]*?Hủy/);
   });
 });
 
@@ -6420,6 +6718,29 @@ describe("corner resize for meme and video", () => {
     );
     assert.equal(spec.tracks[0]?.items[0]?.scale, 1.6);
   });
+
+  it("lets meme/video grow past the frame when scale > 1", () => {
+    for (const file of [
+      "renderer/features/preview/HyperframesPlayer.tsx",
+      "renderer/features/custom/CustomWorkspace.tsx"
+    ]) {
+      assert.match(
+        readFileSync(path.join(repoRoot, file), "utf8"),
+        /maxWidth: "none"/,
+        file
+      );
+    }
+    for (const file of [
+      "src/hyperframes/compile.ts",
+      "renderer/features/preview/compile-hyperframes.ts"
+    ]) {
+      assert.match(
+        readFileSync(path.join(repoRoot, file), "utf8"),
+        /"max-width:none"/,
+        file
+      );
+    }
+  });
 });
 
 describe("preview media streaming", () => {
@@ -6463,5 +6784,175 @@ describe("background picker time field", () => {
     assert.equal(parsePickerTime("1:75"), undefined);
     assert.equal(parsePickerTime("-3"), undefined);
     assert.equal(parsePickerTime("1:2:3"), undefined);
+  });
+});
+
+describe("center snap guides while dragging", () => {
+  it("snaps to the vertical and horizontal center within 8px", () => {
+    const stage = { stageWidth: 400, stageHeight: 800 };
+    // 0.03 * 200px = 6px from center -> snaps.
+    assert.deepEqual(snapClipToCenter({ x: 0.03, y: 0.5, ...stage }), {
+      x: 0,
+      y: 0.5,
+      snapX: true,
+      snapY: false
+    });
+    // 0.015 * 400px = 6px -> snaps; 0.05 * 200px = 10px -> stays.
+    assert.deepEqual(snapClipToCenter({ x: 0.05, y: -0.015, ...stage }), {
+      x: 0.05,
+      y: 0,
+      snapX: false,
+      snapY: true
+    });
+    assert.deepEqual(snapClipToCenter({ x: -0.01, y: 0.01, ...stage }), {
+      x: 0,
+      y: 0,
+      snapX: true,
+      snapY: true
+    });
+  });
+
+  it("shows guide lines in the timeline preview drag", () => {
+    const player = readFileSync(
+      path.join(repoRoot, "renderer/features/preview/HyperframesPlayer.tsx"),
+      "utf8"
+    );
+    assert.match(player, /snapClipToCenter\(/);
+    assert.match(player, /data-snap-guide="vertical"/);
+    assert.match(player, /data-snap-guide="horizontal"/);
+    assert.match(player, /PREVIEW_OVERFLOW_SHADE_STYLE/);
+    assert.match(player, /boundsRef=\{stageMode === "docked" \? hostRef : frameRef\}/);
+  });
+});
+
+describe("project assets", () => {
+  it("imports, lists, and protects in-use project assets", async () => {
+    const { writeFile, readFile, mkdir } = await import("node:fs/promises");
+    const {
+      ProjectAssets,
+      isProjectAssetId,
+      projectIdFromAssetId
+    } = await import("../src/assets/project-assets");
+    const root = await mkdtemp(path.join(tmpdir(), "xxx-project-assets-"));
+    try {
+      const projectDir = path.join(root, "2026-12-05-thread");
+      const sourceDir = path.join(root, "source");
+      await mkdir(projectDir, { recursive: true });
+      await mkdir(sourceDir, { recursive: true });
+      const image = path.join(sourceDir, "Funny Cat.png");
+      const sound = path.join(sourceDir, "boom.mp3");
+      const text = path.join(sourceDir, "notes.txt");
+      await writeFile(image, "png");
+      await writeFile(sound, "mp3");
+      await writeFile(text, "nope");
+
+      const store = new ProjectAssets(projectDir);
+      const imported = await store.importFiles([image, sound, text]);
+      assert.equal(imported.length, 2);
+      const [meme, sfx] = imported;
+      assert.equal(meme?.type, "meme");
+      assert.equal(meme?.mediaKind, "image");
+      assert.equal(sfx?.type, "sfx");
+      assert.equal(sfx?.mediaKind, "audio");
+      assert.ok(isProjectAssetId(meme!.id));
+      assert.equal(projectIdFromAssetId(meme!.id), "2026-12-05-thread");
+      assert.ok(meme!.file.startsWith(path.join(projectDir, "assets")));
+
+      const again = await store.importFiles([image]);
+      assert.match(path.basename(again[0]!.file), /^Funny Cat-2\.png$/);
+
+      const pasted = await store.importBytes("paste.png", new Uint8Array([1, 2, 3]));
+      assert.deepEqual([...await readFile(pasted.file)], [1, 2, 3]);
+      await assert.rejects(store.importBytes("evil.exe", new Uint8Array([1])));
+
+      assert.equal((await store.list()).length, 4);
+      assert.equal((await store.get(sfx!.id))?.file, sfx!.file);
+
+      await writeFile(
+        path.join(projectDir, "timeline-project.json"),
+        JSON.stringify({ clips: [{ id: "c1", file: meme!.file }] })
+      );
+      await writeFile(
+        path.join(projectDir, "reactions.json"),
+        JSON.stringify([{ commentIndex: 1, meme: null, sfx: { id: sfx!.id } }])
+      );
+      assert.deepEqual(await store.delete(meme!.id), { deleted: false, inUse: 1 });
+      assert.deepEqual(await store.delete(sfx!.id), { deleted: false, inUse: 1 });
+      assert.deepEqual(await store.delete(pasted.id), { deleted: true, inUse: 0 });
+      assert.equal((await store.list()).length, 3);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("serves project asset ids through the media protocol", async () => {
+    const { writeFile } = await import("node:fs/promises");
+    const { handleAssetMediaRequest } = await import("../src/electron/media-protocol");
+    const root = await mkdtemp(path.join(tmpdir(), "xxx-project-media-"));
+    try {
+      const file = path.join(root, "clip.mp4");
+      await writeFile(file, "0123456789");
+      const library = {
+        get: async () => {
+          throw new Error("library must not be asked for project ids");
+        }
+      } as never;
+      const response = await handleAssetMediaRequest(
+        new Request(`xammedia://library/?id=${encodeURIComponent("project:p1/abc")}`, {
+          headers: { range: "bytes=2-4" }
+        }),
+        library,
+        async (id) => (id === "project:p1/abc" ? { file } : undefined)
+      );
+      assert.equal(response.status, 206);
+      assert.equal(await response.text(), "234");
+      const missing = await handleAssetMediaRequest(
+        new Request("xammedia://library/?id=project%3Ap1%2Fnope"),
+        library,
+        async () => undefined
+      );
+      assert.equal(missing.status, 404);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("matches project assets to picker slots by media kind", async () => {
+    const {
+      customTrackForAsset,
+      projectAssetsForTarget
+    } = await import("../renderer/features/preview/asset-picker");
+    const base = {
+      category: "project",
+      tags: ["project"],
+      intensity: 0.5,
+      createdAt: "",
+      updatedAt: ""
+    };
+    const image = { ...base, id: "project:p/1", file: "a.png", type: "meme", mediaKind: "image" } as Asset;
+    const video = { ...base, id: "project:p/2", file: "b.mp4", type: "meme", mediaKind: "video" } as Asset;
+    const audio = { ...base, id: "project:p/3", file: "c.mp3", type: "sfx", mediaKind: "audio" } as Asset;
+    const all = [image, video, audio];
+    assert.deepEqual(projectAssetsForTarget(all, { kind: "meme", commentIndex: 1 }), [image]);
+    assert.deepEqual(projectAssetsForTarget(all, { kind: "video", commentIndex: 1 }), [video]);
+    assert.deepEqual(projectAssetsForTarget(all, { kind: "sfx", commentIndex: 1 }), [audio]);
+    assert.deepEqual(projectAssetsForTarget(all, { kind: "topic-meme" }), [image, video]);
+    assert.deepEqual(projectAssetsForTarget(all, { kind: "background" }), []);
+    assert.deepEqual(projectAssetsForTarget(all, { kind: "music" }), []);
+    assert.equal(customTrackForAsset(image), "meme");
+    assert.equal(customTrackForAsset(video), "video");
+    assert.equal(customTrackForAsset(audio), "sfx");
+  });
+
+  it("names pasted and dropped files for the project", async () => {
+    const { projectAssetFileName } = await import(
+      "../renderer/features/assets/project-asset-import"
+    );
+    const now = new Date("2026-12-05T10:20:30.000Z");
+    assert.equal(projectAssetFileName("cat.PNG", "image/png", now), "cat.PNG");
+    assert.equal(projectAssetFileName("image", "image/png", now), "image.png");
+    assert.equal(projectAssetFileName("", "image/jpeg", now), "paste-2026-12-05T10-20-30.jpg");
+    assert.equal(projectAssetFileName("clip.mkv", "video/x-matroska", now), undefined);
+    assert.equal(projectAssetFileName("doc.pdf", "application/pdf", now), undefined);
   });
 });

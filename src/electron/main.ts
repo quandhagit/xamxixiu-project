@@ -15,6 +15,10 @@ import {
   handleProjectMediaRequest
 } from "./media-protocol.js";
 import { resolveProjectMediaPath } from "./project-media.js";
+import {
+  ProjectAssets,
+  projectIdFromAssetId
+} from "../assets/project-assets.js";
 import { installMainProcessErrorHandlers } from "./process-errors.js";
 import { isIgnorableStreamClosedError } from "./stream-closed-error.js";
 
@@ -292,7 +296,16 @@ app.whenReady().then(async () => {
             )
         );
       }
-      return await handleAssetMediaRequest(request, library);
+      return await handleAssetMediaRequest(request, library, async (id) => {
+        const projectId = projectIdFromAssetId(id);
+        if (!projectId) {
+          return undefined;
+        }
+        return new ProjectAssets(
+          store.getProjectDirectory(projectId),
+          projectId
+        ).get(id);
+      });
     } catch (error) {
       if (request.signal.aborted || isIgnorableStreamClosedError(error)) {
         return new Response(null, { status: 499 });

@@ -8,6 +8,7 @@ import {
   isSampleAsset
 } from "./library.js";
 import { memeCategoryForEmotion } from "../timeline/meme-combo.js";
+import { parseAssetSpec } from "./asset-spec.js";
 
 export interface PromptAsset {
   id: string;
@@ -15,15 +16,24 @@ export interface PromptAsset {
   category: string;
   tags: string[];
   intensity: number;
+  /** Meme name from the spec heading. */
+  name?: string;
+  /** Text or line inside the meme. */
+  caption?: string;
+  /** What it shows / what it is best for. */
   use: string;
+  /** Comedic moments it fits. */
+  beats?: string[];
+  /** Comment situations it fits. */
   when: string;
+  /** Example viewer comments. */
+  examples?: string[];
   avoid: string;
-}
-
-interface ParsedSpec {
-  use?: string;
-  when?: string;
-  avoid?: string;
+  /** How it differs from look-alike assets. */
+  siblings?: string;
+  /** Suggested SFX category for image memes. */
+  sfx?: string;
+  note?: string;
 }
 
 export function isSelectableAsset(
@@ -43,19 +53,47 @@ export function isSelectableAsset(
   return true;
 }
 
+const promptAssetCache = new WeakMap<Asset, { spec?: string; value: PromptAsset }>();
+
 export function toPromptAsset(asset: Asset): PromptAsset {
-  const parsed = parseSpec(asset.spec);
+  const cached = promptAssetCache.get(asset);
+  if (cached && cached.spec === asset.spec) {
+    return cached.value;
+  }
+  const parsed = parseAssetSpec(asset.spec);
   const label = fileLabel(asset);
-  return {
+  const value: PromptAsset = {
     id: asset.id,
     kind: asset.mediaKind,
     category: asset.category,
     tags: asset.tags,
     intensity: asset.intensity,
-    use: parsed.use || fallbackUse(asset, label),
+    ...(parsed.title ? { name: parsed.title } : {}),
+    ...(parsed.caption ? { caption: parsed.caption } : {}),
+    use: parsed.visual || fallbackUse(asset, label),
+    ...(parsed.beats.length > 0 ? { beats: parsed.beats } : {}),
     when: parsed.when || fallbackWhen(asset, label),
-    avoid: parsed.avoid || fallbackAvoid(asset)
+    ...(parsed.examples.length > 0 ? { examples: parsed.examples } : {}),
+    avoid: parsed.avoid || fallbackAvoid(asset),
+    ...(parsed.siblings ? { siblings: parsed.siblings } : {}),
+    ...(parsed.sfx && asset.mediaKind === "image" ? { sfx: parsed.sfx } : {}),
+    ...(parsed.guidance ? { note: parsed.guidance } : {})
   };
+  promptAssetCache.set(asset, { spec: asset.spec, value });
+  return value;
+}
+
+/**
+ * One compact JSON object per line. Shorter than pretty JSON (the catalog
+ * holds 100+ assets) and keeps each asset's fields together for the model.
+ */
+export function formatPromptAssets(assets: Asset[]): string {
+  if (assets.length === 0) {
+    return "(none)";
+  }
+  return assets
+    .map((asset) => JSON.stringify(toPromptAsset(asset)))
+    .join("\n");
 }
 
 export function reactionMemeAssets(assets: Asset[]): Asset[] {
@@ -141,9 +179,7 @@ function sanitizeReaction(
     !sfxAssetId &&
     !sfxCategory
   ) {
-    const fallbackSfx = assets.find(
-      (asset) => asset.type === "sfx" && isSelectableAsset(asset)
-    );
+    const fallbackSfx = fallbackSfxForMeme(selectedMeme, assets);
     if (fallbackSfx) {
       sfxAssetId = fallbackSfx.id;
       sfxCategory = fallbackSfx.category;
@@ -168,6 +204,28 @@ function sanitizeReaction(
   };
 }
 
+/** SFX categories that are cuts, not reactions to pair with an image meme. */
+export const NON_REACTION_SFX_CATEGORIES = new Set(["transition", "open topic"]);
+
+/**
+ * SFX for an image meme the AI left without one: the meme spec's suggested
+ * SFX category first, then any reaction SFX (never a transition cut).
+ */
+function fallbackSfxForMeme(meme: Asset, assets: Asset[]): Asset | undefined {
+  const pool = assets.filter(
+    (asset) =>
+      asset.type === "sfx" &&
+      isSelectableAsset(asset) &&
+      !NON_REACTION_SFX_CATEGORIES.has(asset.category)
+  );
+  const suggested = toPromptAsset(meme).sfx;
+  return (
+    (suggested && pool.find((asset) => asset.category === suggested)) ||
+    pool[0] ||
+    assets.find((asset) => asset.type === "sfx" && isSelectableAsset(asset))
+  );
+}
+
 function resolveSelectable(
   assets: Asset[],
   id: string | null | undefined,
@@ -183,29 +241,6 @@ function resolveSelectable(
   return asset;
 }
 
-function parseSpec(spec?: string): ParsedSpec {
-  if (!spec) {
-    return {};
-  }
-  return {
-    use: specField(spec, "Best for"),
-    when: specField(spec, "Works with comments that"),
-    avoid: specField(spec, "Do not use when")
-  };
-}
-
-function specField(spec: string, label: string): string | undefined {
-  const match = spec.match(
-    new RegExp(`^-\\s*${escapeRegExp(label)}:\\s*(.+)$`, "im")
-  );
-  const value = match?.[1]?.trim();
-  return value || undefined;
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 function fileLabel(asset: Asset): string {
   const basename = asset.file.split(/[\\/]/).pop() ?? asset.id;
   return basename.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
@@ -213,27 +248,27 @@ function fileLabel(asset: Asset): string {
 
 function fallbackUse(asset: Asset, label: string): string {
   if (asset.type === "sfx") {
-    return `${asset.category} sound effect (${label})`;
+    return `Âm thanh ${asset.category} (${label})`;
   }
   if (asset.mediaKind === "video") {
-    return `Video reaction: ${label}`;
+    return `Video phản ứng: ${label}`;
   }
-  return `${asset.category} image reaction (${label})`;
+  return `Ảnh phản ứng ${asset.category} (${label})`;
 }
 
 function fallbackWhen(asset: Asset, label: string): string {
   if (asset.type === "sfx") {
-    return `A ${asset.category} editing beat that fits ${label}.`;
+    return `Nhịp dựng kiểu ${asset.category}, hợp với ${label}.`;
   }
   const tags = asset.tags.length > 0
     ? asset.tags.join(", ")
     : asset.category;
-  return `A comment that needs a ${tags} reaction.`;
+  return `Comment cần phản ứng kiểu ${tags}.`;
 }
 
 function fallbackAvoid(asset: Asset): string {
   if (asset.category === "transition") {
-    return "A punchline that needs a reaction SFX instead of a cut.";
+    return "Câu chốt cần SFX phản ứng chứ không phải tiếng chuyển cảnh.";
   }
-  return "Serious, sensitive, tragic, or disrespectful context.";
+  return "Nội dung nghiêm túc, nhạy cảm, bi kịch hoặc thiếu tôn trọng.";
 }

@@ -14,6 +14,9 @@ import type {
   DesktopApi,
   ExportProgress,
   ImportAssetsPayload,
+  ImportProjectAssetsPayload,
+  ImportProjectAssetBytesPayload,
+  DeleteProjectAssetPayload,
   ReplaceTimelineAssetPayload,
   SaveAssetAssignmentsPayload,
   SaveTimelineProjectPayload,
@@ -57,6 +60,7 @@ import { suggestCleanCommentText } from "../ai/clean-comment-text.js";
 import { suggestTopicTitles } from "../ai/suggest-topic-titles.js";
 import { assignVoices } from "../ai/assign-voices.js";
 import { suggestMemes } from "../ai/suggest-memes.js";
+import { throwIfCancelled } from "../ai/cancel.js";
 import { autoFormat } from "../timeline/auto-format.js";
 import {
   clearCommentAnalysisAssets,
@@ -97,9 +101,14 @@ import {
   resolveProjectMediaPath
 } from "./project-media.js";
 import {
+  type Asset,
   AssetLibrary,
   isAssetType
 } from "../assets/library.js";
+import {
+  PROJECT_ASSET_EXTENSIONS,
+  ProjectAssets
+} from "../assets/project-assets.js";
 
 const MIME_TYPES: Record<string, string> = {
   ".png": "image/png",
@@ -150,6 +159,23 @@ function errorCode(error: unknown): string | undefined {
     : undefined;
 }
 
+
+const MAX_PROJECT_ASSET_BYTES = 200 * 1024 * 1024;
+
+function projectAssetDialogExtensions(
+  mediaKind?: ImportProjectAssetsPayload["mediaKind"]
+): string[] {
+  if (mediaKind === "image") {
+    return ["png", "jpg", "jpeg", "webp", "gif"];
+  }
+  if (mediaKind === "video") {
+    return ["mp4", "mov", "webm"];
+  }
+  if (mediaKind === "audio") {
+    return ["mp3", "wav", "m4a"];
+  }
+  return PROJECT_ASSET_EXTENSIONS.map((extension) => extension.slice(1));
+}
 
 export function registerIpc(
   store: ProjectStore,
@@ -521,18 +547,48 @@ export function registerIpc(
     }
   );
 
+  /** One running "AI chọn meme" per project, so the dialog can cancel it. */
+  const memeSuggestionRuns = new Map<string, AbortController>();
+
   ipcMain.handle(
     "project:suggest-memes",
     async (_event, projectId: string) => {
+      memeSuggestionRuns.get(projectId)?.abort();
+      const controller = new AbortController();
+      memeSuggestionRuns.set(projectId, controller);
+      const { signal } = controller;
+      let analysis: Awaited<ReturnType<typeof suggestMemes>>;
+      try {
+        const directory = store.getProjectDirectory(projectId);
+        const project = await store.getProject(projectId);
+        const existing =
+          project?.analysis ?? (await store.ensureAnalysis(projectId));
+        analysis = await suggestMemes(directory, existing, { signal });
+        // Cancelled while the answer was arriving: keep the project as is.
+        throwIfCancelled(signal);
+      } finally {
+        if (memeSuggestionRuns.get(projectId) === controller) {
+          memeSuggestionRuns.delete(projectId);
+        }
+      }
       const directory = store.getProjectDirectory(projectId);
-      const project = await store.getProject(projectId);
-      const existing =
-        project?.analysis ?? (await store.ensureAnalysis(projectId));
-      const analysis = await suggestMemes(directory, existing);
       await store.saveAnalysis(projectId, analysis);
       await scanAssets();
       await runMatchReactions(directory);
       return store.rebuildTimeline(projectId);
+    }
+  );
+
+  ipcMain.handle(
+    "project:cancel-suggest-memes",
+    (_event, projectId: string) => {
+      const controller = memeSuggestionRuns.get(projectId);
+      if (!controller) {
+        return false;
+      }
+      controller.abort();
+      memeSuggestionRuns.delete(projectId);
+      return true;
     }
   );
 
@@ -866,6 +922,96 @@ export function registerIpc(
     }
   );
 
+  async function projectAssetsFor(projectId: unknown): Promise<ProjectAssets> {
+    if (typeof projectId !== "string" || !projectId) {
+      throw new Error("Invalid project id");
+    }
+    const directory = store.getProjectDirectory(projectId);
+    const stats = await fs.stat(directory).catch(() => undefined);
+    if (!stats?.isDirectory()) {
+      throw new Error(`Project could not be loaded: ${projectId}`);
+    }
+    return new ProjectAssets(directory, projectId);
+  }
+
+  /** Library assets plus the ones saved in this project. */
+  async function allAssetsFor(projectId: string): Promise<Asset[]> {
+    const [shared, own] = await Promise.all([
+      library.list(),
+      projectAssetsFor(projectId).then((assets) => assets.list())
+    ]);
+    return [...shared, ...own];
+  }
+
+  ipcMain.handle(
+    "project-assets:list",
+    async (_event, projectId: string) =>
+      (await projectAssetsFor(projectId)).list()
+  );
+
+  ipcMain.handle(
+    "project-assets:import",
+    async (_event, payload: ImportProjectAssetsPayload) => {
+      const assets = await projectAssetsFor(payload?.projectId);
+      let paths = payload.paths;
+      if (paths !== undefined) {
+        if (
+          !Array.isArray(paths) ||
+          paths.some((value) => typeof value !== "string" || !value)
+        ) {
+          throw new Error("Invalid project asset paths");
+        }
+      } else {
+        const result = await dialog.showOpenDialog({
+          title: "Thêm asset cho project",
+          properties: ["openFile", "multiSelections"],
+          filters: [{
+            name: "Ảnh, video, âm thanh",
+            extensions: projectAssetDialogExtensions(payload.mediaKind)
+          }]
+        });
+        if (result.canceled) {
+          return [];
+        }
+        paths = result.filePaths;
+      }
+      return assets.importFiles(paths);
+    }
+  );
+
+  ipcMain.handle(
+    "project-assets:import-bytes",
+    async (_event, payload: ImportProjectAssetBytesPayload) => {
+      const assets = await projectAssetsFor(payload?.projectId);
+      if (
+        typeof payload.name !== "string" ||
+        !payload.name ||
+        payload.bytes == null ||
+        typeof payload.bytes !== "object" ||
+        !("byteLength" in payload.bytes) ||
+        payload.bytes.byteLength === 0 ||
+        payload.bytes.byteLength > MAX_PROJECT_ASSET_BYTES
+      ) {
+        throw new Error("Invalid project asset bytes");
+      }
+      return assets.importBytes(
+        path.basename(payload.name),
+        new Uint8Array(payload.bytes)
+      );
+    }
+  );
+
+  ipcMain.handle(
+    "project-assets:delete",
+    async (_event, payload: DeleteProjectAssetPayload) => {
+      const assets = await projectAssetsFor(payload?.projectId);
+      if (typeof payload.assetId !== "string" || !payload.assetId) {
+        throw new Error("Invalid asset id");
+      }
+      return assets.delete(payload.assetId, payload.force === true);
+    }
+  );
+
   ipcMain.handle(
     "assets:preview",
     async (_event, assetId: string) => {
@@ -893,7 +1039,7 @@ export function registerIpc(
       return store.saveReactions(
         payload.projectId,
         payload.reactions,
-        await library.list(),
+        await allAssetsFor(payload.projectId),
         {
           backgroundAssetId:
             payload.backgroundAssetId,
@@ -927,7 +1073,7 @@ export function registerIpc(
           `Project could not be loaded: ${payload.projectId}`
         );
       }
-      const assets = await library.list();
+      const assets = await allAssetsFor(payload.projectId);
       const replacement = applyTimelineAssetReplacement(
         project.reactions ?? [],
         project.analysis,

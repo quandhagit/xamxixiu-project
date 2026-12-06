@@ -83,7 +83,11 @@ function visualStyle(
     "transform:translate(-50%,-50%)",
     "transform-origin:center center",
     `width:${width}`,
-    "max-height:100%",
+    // Meme/video are sized by width only (like the ffmpeg export), so a
+    // scale above 1 can grow past the frame.
+    ...(clip.trackId === "meme" || clip.trackId === "video"
+      ? ["max-width:none"]
+      : ["max-height:100%"]),
     "object-fit:contain"
   ];
   if (clip.trackId === "images" && captureStyle) {

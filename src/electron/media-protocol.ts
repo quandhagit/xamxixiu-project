@@ -7,6 +7,7 @@ import {
 import path from "node:path";
 import { Readable } from "node:stream";
 import type { AssetLibrary } from "../assets/library.js";
+import { isProjectAssetId } from "../assets/project-assets.js";
 
 const MIME_TYPES: Record<string, string> = {
   ".png": "image/png",
@@ -71,13 +72,16 @@ function byteRange(
 
 export async function handleAssetMediaRequest(
   request: Request,
-  library: AssetLibrary
+  library: AssetLibrary,
+  getProjectAsset?: (id: string) => Promise<{ file: string } | undefined>
 ): Promise<Response> {
   const id = new URL(request.url).searchParams.get("id");
   if (!id) {
     return new Response("Missing asset id", { status: 400 });
   }
-  const asset = await library.get(id);
+  const asset = isProjectAssetId(id)
+    ? await getProjectAsset?.(id)
+    : await library.get(id);
   if (!asset) {
     return new Response("Asset not found", { status: 404 });
   }

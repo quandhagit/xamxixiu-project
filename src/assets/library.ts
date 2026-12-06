@@ -219,7 +219,7 @@ export function findAsset(
   return undefined;
 }
 
-function safeSegment(value: string, fallback: string): string {
+export function safeSegment(value: string, fallback: string): string {
   const cleaned = value
     .normalize("NFKC")
     .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "-")
@@ -229,7 +229,7 @@ function safeSegment(value: string, fallback: string): string {
   return cleaned || fallback;
 }
 
-async function atomicWriteJson(file: string, value: unknown): Promise<void> {
+export async function atomicWriteJson(file: string, value: unknown): Promise<void> {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const temporary = `${file}.${process.pid}.${Date.now()}.tmp`;
   await fs.writeFile(temporary, JSON.stringify(value, null, 2), "utf-8");

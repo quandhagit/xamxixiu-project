@@ -1,21 +1,32 @@
 import { getAiLabel, getChatClient, getChatModel } from "./client.js";
+import {
+  AiCancelledError,
+  cancellableDelay,
+  throwIfCancelled
+} from "./cancel.js";
 
 export async function generateJsonWithRetry(
   prompt: string,
-  system = "Return only valid JSON."
+  system = "Return only valid JSON.",
+  options?: { signal?: AbortSignal }
 ): Promise<string> {
+  const signal = options?.signal;
   const maxAttempts = 3;
   const label = getAiLabel();
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    throwIfCancelled(signal);
     try {
-      const response = await getChatClient().chat.completions.create({
-        model: getChatModel(),
-        messages: [
-          { role: "system", content: system },
-          { role: "user", content: prompt }
-        ]
-      });
+      const response = await getChatClient().chat.completions.create(
+        {
+          model: getChatModel(),
+          messages: [
+            { role: "system", content: system },
+            { role: "user", content: prompt }
+          ]
+        },
+        signal ? { signal } : undefined
+      );
       const text = response.choices[0]?.message.content?.trim();
       if (!text) {
         throw new Error(`${label} returned an empty response.`);
@@ -26,6 +37,9 @@ export async function generateJsonWithRetry(
         .replace(/\s*```$/i, "")
         .trim();
     } catch (error) {
+      if (signal?.aborted) {
+        throw new AiCancelledError();
+      }
       const status =
         error instanceof Error &&
         "status" in error &&
@@ -37,7 +51,7 @@ export async function generateJsonWithRetry(
       if (!retryable || attempt === maxAttempts) {
         throw error;
       }
-      await new Promise((resolve) => setTimeout(resolve, attempt * 3000));
+      await cancellableDelay(attempt * 3000, signal);
     }
   }
 

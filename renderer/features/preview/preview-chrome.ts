@@ -23,19 +23,37 @@ export function previewStageMode(options: {
   return "docked";
 }
 
+/** Horizontal room on each side of the docked preview frame. */
+export const PREVIEW_PASTEBOARD_PADDING = "px-16";
+
+/**
+ * Dims everything outside the frame: overflow there is visible while
+ * editing but is not part of the exported video.
+ */
+export const PREVIEW_OVERFLOW_SHADE_STYLE = {
+  position: "absolute",
+  inset: 0,
+  borderRadius: "inherit",
+  boxShadow: "0 0 0 9999px rgba(12,12,12,0.62)",
+  pointerEvents: "none",
+  zIndex: 14
+} as const;
+
 export function previewHostClass(mode: PreviewStageMode): string {
   if (mode === "docked") {
-    return "flex h-full min-h-0 shrink-0 flex-col";
+    // Side "pasteboard": room for meme/video that overflow the frame
+    // (scale > 1) so they stay visible and draggable.
+    return `relative flex h-full min-h-0 shrink-0 flex-col overflow-hidden rounded-lg bg-black/25 ${PREVIEW_PASTEBOARD_PADDING}`;
   }
   if (mode === "native") {
-    return "flex h-full w-full items-center justify-center bg-black";
+    return "relative flex h-full w-full items-center justify-center bg-black";
   }
   return "fixed inset-0 z-50 flex items-center justify-center bg-black";
 }
 
 export function previewFrameClass(mode: PreviewStageMode): string {
   if (mode === "docked") {
-    return "relative mx-auto aspect-[9/16] h-full max-h-[min(52vh,480px)] w-auto overflow-hidden rounded-lg border border-line bg-black";
+    return "relative mx-auto aspect-[9/16] h-full max-h-[min(52vh,480px)] w-auto overflow-visible rounded-lg border border-line bg-black";
   }
   return "relative aspect-[9/16] h-[min(100dvh,calc(100dvw*16/9))] w-auto overflow-hidden bg-black";
 }

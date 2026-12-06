@@ -65,6 +65,7 @@ import {
   overlayRestTopPercent
 } from "../../../src/timeline/clip-position";
 import {
+  PREVIEW_OVERFLOW_SHADE_STYLE,
   previewStageBoxStyle,
   previewStageScale
 } from "../preview/preview-chrome";
@@ -889,6 +890,7 @@ function MemePanel({
 }): React.ReactElement {
   const copy = MEME_PANEL_COPY[kind];
   const previewRef = useRef<HTMLElement | null>(null);
+  const pasteboardRef = useRef<HTMLDivElement>(null);
   const setError = useErrorToast();
   const [style, setStyle] = useState<MemeDefaultStyle>(DEFAULT_MEME_STYLE);
   const [saved, setSaved] = useState<MemeDefaultStyle>(DEFAULT_MEME_STYLE);
@@ -1094,10 +1096,13 @@ function MemePanel({
         <p className="text-[11px] font-medium uppercase tracking-wide text-ink-3">
           Preview
         </p>
-        <div className="mt-3 flex min-h-[280px] flex-1 items-center justify-center rounded-lg p-4">
+        <div
+          ref={pasteboardRef}
+          className="relative mt-3 flex min-h-[280px] flex-1 items-center justify-center overflow-hidden rounded-lg bg-black/25 p-4"
+        >
           <div
             ref={stageRef}
-            className="relative mx-auto aspect-[9/16] h-[min(52vh,480px)] w-auto overflow-hidden rounded-lg border border-line"
+            className="relative mx-auto aspect-[9/16] h-[min(52vh,480px)] w-auto overflow-visible rounded-lg border border-line"
             style={PREVIEW_CHECKERBOARD}
           >
             {previewSrc ? (
@@ -1128,8 +1133,10 @@ function MemePanel({
                     />
                   )}
                 </div>
+                <div aria-hidden style={PREVIEW_OVERFLOW_SHADE_STYLE} />
                 <ResizeHandles
                   containerRef={stageRef}
+                  boundsRef={pasteboardRef}
                   getTarget={() => previewRef.current}
                   scale={style.scale}
                   onResize={(scale) => update({ scale })}
@@ -1153,6 +1160,8 @@ function memePreviewStyle(style: MemeDefaultStyle): React.CSSProperties {
   return {
     position: "absolute",
     width: `${style.scale * 100}%`,
+    // Tailwind base caps img/video at max-width: 100%; scale may be > 1.
+    maxWidth: "none",
     left: `${overlayRestLeftPercent(style.x)}%`,
     top: `${overlayRestTopPercent(style.y)}%`,
     transform: "translate(-50%, -50%)",

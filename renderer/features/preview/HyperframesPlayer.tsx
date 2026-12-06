@@ -16,7 +16,8 @@ import {
   canMoveClipOnPreview,
   canResizeClipOnPreview,
   clipPositionFromPointer,
-  previewPointerMoved
+  previewPointerMoved,
+  snapClipToCenter
 } from "../../../src/timeline/clip-position";
 import {
   clipAnimationLabel,
@@ -43,6 +44,8 @@ import type { PreviewClockListener } from "./use-timeline-preview";
 import {
   isPreviewFullscreen,
   previewFrameClass,
+  PREVIEW_OVERFLOW_SHADE_STYLE,
+  PREVIEW_PASTEBOARD_PADDING,
   previewHostClass,
   previewStageBoxStyle,
   previewStageMode,
@@ -272,9 +275,12 @@ function visualStyle(
   return {
     position: "absolute",
     width: `${restScale * 100}%`,
-    // Export sizes meme/video by width only (no height cap), so the preview
-    // must not cap them either when scale > 1.
-    ...(canResizeClipOnPreview(clip) ? {} : { maxHeight: "100%" }),
+    // Export sizes meme/video by width only, so the preview must not cap
+    // them either when scale > 1 (Tailwind base sets img/video
+    // max-width: 100%).
+    ...(canResizeClipOnPreview(clip)
+      ? { maxWidth: "none" }
+      : { maxHeight: "100%" }),
     left: `${left}%`,
     top: `${top}%`,
     transform: `translate(-50%, -50%)${shakeShift} scale(${zoom})`,
@@ -635,6 +641,7 @@ export const HyperframesPlayer = memo(function HyperframesPlayer({
   const shownRef = useRef(new Set<string>());
   const liveRef = useRef(new Set<string>());
   const [draggingId, setDraggingId] = useState<string>();
+  const [snapGuides, setSnapGuides] = useState({ x: false, y: false });
   const [nativeFullscreen, setNativeFullscreen] = useState(false);
   const [overlayFullscreen, setOverlayFullscreen] = useState(false);
   const clips = project?.clips ?? [];
@@ -940,9 +947,20 @@ export const HyperframesPlayer = memo(function HyperframesPlayer({
       stageWidth: current.stageWidth,
       stageHeight: current.stageHeight
     });
-    current.liveX = next.x;
-    current.liveY = next.y;
-    paintOverlayPosition(event.currentTarget, next.x, next.y);
+    const snapped = snapClipToCenter({
+      x: next.x,
+      y: next.y,
+      stageWidth: current.stageWidth,
+      stageHeight: current.stageHeight
+    });
+    current.liveX = snapped.x;
+    current.liveY = snapped.y;
+    paintOverlayPosition(event.currentTarget, snapped.x, snapped.y);
+    setSnapGuides((guides) =>
+      guides.x === snapped.snapX && guides.y === snapped.snapY
+        ? guides
+        : { x: snapped.snapX, y: snapped.snapY }
+    );
   }
 
   function endOverlayDrag(event: ReactPointerEvent<HTMLElement>): void {
@@ -952,6 +970,7 @@ export const HyperframesPlayer = memo(function HyperframesPlayer({
     }
     dragRef.current = null;
     setDraggingId(undefined);
+    setSnapGuides({ x: false, y: false });
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
@@ -986,7 +1005,7 @@ export const HyperframesPlayer = memo(function HyperframesPlayer({
     <>
       {stageMode === "overlay" ? (
         <div
-          className="aspect-[9/16] h-[min(52vh,480px)] shrink-0"
+          className={`box-content aspect-[9/16] h-[min(52vh,480px)] shrink-0 ${PREVIEW_PASTEBOARD_PADDING}`}
           aria-hidden
         />
       ) : null}
@@ -1055,10 +1074,28 @@ export const HyperframesPlayer = memo(function HyperframesPlayer({
           </div>
         ) : null}
         </div>
+        {stageMode === "docked" ? (
+          <div aria-hidden style={PREVIEW_OVERFLOW_SHADE_STYLE} />
+        ) : null}
+        {draggingId && snapGuides.x ? (
+          <div
+            aria-hidden
+            data-snap-guide="vertical"
+            className="pointer-events-none absolute inset-y-0 left-1/2 z-[16] w-px -translate-x-1/2 bg-fuchsia-400"
+          />
+        ) : null}
+        {draggingId && snapGuides.y ? (
+          <div
+            aria-hidden
+            data-snap-guide="horizontal"
+            className="pointer-events-none absolute inset-x-0 top-1/2 z-[16] h-px -translate-y-1/2 bg-fuchsia-400"
+          />
+        ) : null}
         {resizeClip ? (
           <ResizeHandles
             key={resizeClip.id}
             containerRef={frameRef}
+            boundsRef={stageMode === "docked" ? hostRef : frameRef}
             getTarget={() => clipNode(resizeClip.id)}
             scale={resizeClip.scale ?? 1}
             zIndex={15}

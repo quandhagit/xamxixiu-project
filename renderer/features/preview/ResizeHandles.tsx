@@ -43,6 +43,7 @@ function sameBox(a: Box | undefined, b: Box | undefined): boolean {
  */
 export function ResizeHandles({
   containerRef,
+  boundsRef,
   getTarget,
   scale,
   zIndex = 30,
@@ -51,6 +52,8 @@ export function ResizeHandles({
   onResizeEnd
 }: {
   containerRef: React.RefObject<HTMLElement | null>;
+  /** Area the handles must stay inside (defaults to the container). */
+  boundsRef?: React.RefObject<HTMLElement | null>;
   getTarget: () => HTMLElement | null;
   scale: number;
   zIndex?: number;
@@ -63,6 +66,8 @@ export function ResizeHandles({
   const dragRef = useRef<ResizeDrag | null>(null);
   const getTargetRef = useRef(getTarget);
   getTargetRef.current = getTarget;
+  const boundsRefRef = useRef(boundsRef);
+  boundsRefRef.current = boundsRef;
 
   useEffect(() => {
     let frame = 0;
@@ -72,14 +77,17 @@ export function ResizeHandles({
       let next: Box | undefined;
       if (container && target && !target.classList.contains("hidden")) {
         const outer = container.getBoundingClientRect();
+        const bounds = (
+          boundsRefRef.current?.current ?? container
+        ).getBoundingClientRect();
         const rect = target.getBoundingClientRect();
-        // Clamp to the visible frame so corners stay reachable when the
-        // clip is larger than the stage.
+        // Clamp to the visible area so corners stay reachable when the
+        // clip is larger than it.
         const inset = HANDLE_PX / 2;
-        const left = Math.max(rect.left, outer.left + inset);
-        const top = Math.max(rect.top, outer.top + inset);
-        const right = Math.min(rect.right, outer.right - inset);
-        const bottom = Math.min(rect.bottom, outer.bottom - inset);
+        const left = Math.max(rect.left, bounds.left + inset);
+        const top = Math.max(rect.top, bounds.top + inset);
+        const right = Math.min(rect.right, bounds.right - inset);
+        const bottom = Math.min(rect.bottom, bounds.bottom - inset);
         if (right > left && bottom > top) {
           next = {
             left: Math.round(left - outer.left),

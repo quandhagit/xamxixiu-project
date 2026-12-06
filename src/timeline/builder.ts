@@ -16,6 +16,7 @@ import {
   findAsset,
   scanAssets
 } from "../assets/scanner.js";
+import { listProjectAssets } from "../assets/project-assets.js";
 import {
   SCENE_GAP_SECONDS,
   getSceneDuration
@@ -569,7 +570,10 @@ export async function buildTimeline(
     analysis: await readJson<ThreadAnalysis>(
       analysisPath
     ),
-    assets: await scanAssets(),
+    assets: [
+      ...await scanAssets(),
+      ...await listProjectAssets(projectDir)
+    ],
     reactions: await readJson<MatchedReaction[]>(
       reactionsPath
     ),

@@ -120,3 +120,37 @@ export function selectedAssetId(
   }
   return reaction?.meme?.id;
 }
+
+/**
+ * Project assets that fit a picker slot. They are typed only as meme or sfx,
+ * so they are matched by media kind. Background, music and the topic title
+ * stay library-only.
+ */
+export function projectAssetsForTarget(
+  assets: Asset[],
+  target: TimelineAssetTarget
+): Asset[] {
+  if (target.kind === "video") {
+    return assets.filter((asset) => asset.type === "meme" && asset.mediaKind === "video");
+  }
+  if (target.kind === "sfx") {
+    return assets.filter((asset) => asset.type === "sfx" && asset.mediaKind === "audio");
+  }
+  if (target.kind === "meme") {
+    return assets.filter((asset) => asset.type === "meme" && asset.mediaKind === "image");
+  }
+  if (target.kind === "topic-meme") {
+    return assets.filter((asset) => asset.type === "meme");
+  }
+  return [];
+}
+
+/** Track a dragged project asset lands on. */
+export function customTrackForAsset(
+  asset: Pick<Asset, "mediaKind">
+): "meme" | "video" | "sfx" {
+  if (asset.mediaKind === "audio") {
+    return "sfx";
+  }
+  return asset.mediaKind === "video" ? "video" : "meme";
+}

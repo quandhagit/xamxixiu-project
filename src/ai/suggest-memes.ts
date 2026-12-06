@@ -3,13 +3,18 @@ import path from "node:path";
 import { scanAssets } from "../assets/scanner.js";
 import type { Asset } from "../assets/library.js";
 import {
+  NON_REACTION_SFX_CATEGORIES,
   reactionMemeAssets,
   reactionSfxAssets,
   sanitizeAnalysis,
   toPromptAsset,
   topicMemeAssets
 } from "../assets/prompt-catalog.js";
-import { pickScoredAsset, scoreAssetForText } from "../assets/score-asset.js";
+import {
+  MIN_CONFIDENT_SCORE,
+  pickScoredAsset,
+  rankAssetsForText
+} from "../assets/score-asset.js";
 import type {
   ReactionEmotion,
   ReactionEvent,
@@ -17,7 +22,13 @@ import type {
   ThreadData
 } from "../types.js";
 import { generateJsonWithRetry, parseModelJson } from "./json.js";
+import { throwIfCancelled } from "./cancel.js";
 import { applyMiddleCommentTransitionSfx, hasMemeOrVideo } from "./meme-rules.js";
+import {
+  formatCommentsForMemePrompt,
+  memeCatalogSection,
+  memeSelectionRules
+} from "./meme-prompt.js";
 import {
   assignReactionCombos,
   comboFromEmotion,
@@ -47,8 +58,10 @@ export interface MemeSuggestionComment {
 
 export async function suggestMemes(
   projectDir: string,
-  existing: ThreadAnalysis
+  existing: ThreadAnalysis,
+  options?: { signal?: AbortSignal }
 ): Promise<ThreadAnalysis> {
+  const signal = options?.signal;
   const assets = await scanAssets();
   const thread = await readThread(projectDir);
   const selectableMemes = reactionMemeAssets(assets);
@@ -63,41 +76,34 @@ export async function suggestMemes(
   const imageCount = selectableMemes.filter(
     (asset) => asset.mediaKind === "image"
   ).length;
-  const videoTarget =
-    videoCount === 0
-      ? "There are no video memes. Use image memes plus SFX."
-      : `Video memes exist (${videoCount} videos, ${imageCount} images). Use a video meme only when the comment is a visual gag or needs a moving reaction. Do not target a video percentage.`;
-
   const prompt = `
 You are a short-form video editor picking meme/SFX/music/combo for a Threads video.
 Tone: ${existing.tone}. Topic type: ${existing.topicType}.
-Ignore stored emotion if it is "neutral" — infer punch from the comment text.
-Match meme ids to each comment using use / when / avoid. Skip an asset when avoid fits.
-Casual or humorous threads: put a meme on about 60–80% of comments, leaving breathing room.
-Serious, sad, or educational threads: fewer or no reaction memes.
-Never reuse the same memeAssetId or sfxAssetId across comments.
-Image memes MUST have an sfxAssetId from AVAILABLE SFX ASSETS. Video memes must have sfxAssetId null.
-Middle comments with no meme need sfxCategory "transition".
-comboId must be one of: punch, cringe, shock, soft, none. Video memes use none.
-Pick topicMemeId from AVAILABLE TOPIC MEMES when that list is not empty.
-Do not change voiceId values.
-${videoTarget}
+Ignore stored emotion if it is "neutral" — infer the punch from the comment text.
 
-AVAILABLE MEME ASSETS:
-${JSON.stringify(selectableMemes.map(toPromptAsset), null, 2)}
+${memeSelectionRules({ videoCount, imageCount })}
 
-AVAILABLE SFX ASSETS:
-${JSON.stringify(selectableSfx.map(toPromptAsset), null, 2)}
+OTHER RULES:
+- Never reuse the same memeAssetId or sfxAssetId across comments.
+- Image memes MUST have an sfxAssetId from AVAILABLE SFX ASSETS (prefer the
+  asset's "sfx" category when given). Video memes must have sfxAssetId null.
+- Middle comments with no meme need sfxCategory "transition".
+- comboId must be one of: punch, cringe, shock, soft, none. Video memes use none.
+- Pick topicMemeId from AVAILABLE TOPIC MEMES when that list is not empty.
+- candidates: up to 3 other unused meme ids that also fit this comment,
+  best first. Empty when nothing else fits.
+- Do not change voiceId values.
 
-AVAILABLE TOPIC MEMES:
-${JSON.stringify(topicMemes.map(toPromptAsset), null, 2)}
+${memeCatalogSection({
+    memes: selectableMemes,
+    sfx: selectableSfx,
+    topicMemes
+  })}
 
 Post: ${thread.text}
 
 Comments:
-${includedComments.map(({ comment, index }) => `
-Comment ${index}: ${comment.text}
-`).join("\n")}
+${formatCommentsForMemePrompt(includedComments)}
 
 Return JSON:
 {
@@ -106,9 +112,9 @@ Return JSON:
   "reactions": [{
     "commentIndex": 0,
     "memeAssetId": "id or null",
-    "memeCategory": "laughing or null",
+    "memeCategory": "category of the chosen meme or null",
     "sfxAssetId": "id or null",
-    "sfxCategory": "transition or null",
+    "sfxCategory": "category of the chosen sfx, transition, or null",
     "comboId": "punch | cringe | shock | soft | none",
     "candidates": ["unused-meme-id", "unused-meme-id", "unused-meme-id"]
   }]
@@ -116,8 +122,9 @@ Return JSON:
 `;
 
   const parsed = parseModelJson<SuggestedMemePatch>(
-    await generateJsonWithRetry(prompt)
+    await generateJsonWithRetry(prompt, undefined, { signal })
   );
+  throwIfCancelled(signal);
   return applyMemeSuggestions(
     existing,
     parsed,
@@ -141,6 +148,8 @@ export function applyMemeSuggestions(
     comments.map((item) => [item.commentIndex, item.text])
   );
   const candidatesByIndex = new Map<number, string[]>();
+  /** Comments the AI answered for: its "no meme" is a decision, not a gap. */
+  const decidedByAi = new Set<number>();
   const reactionsByIndex = new Map(
     existing.reactions.map((reaction) => [reaction.commentIndex, { ...reaction }])
   );
@@ -150,6 +159,7 @@ export function applyMemeSuggestions(
       continue;
     }
     candidatesByIndex.set(item.commentIndex, item.candidates ?? []);
+    decidedByAi.add(item.commentIndex);
     reactionsByIndex.set(item.commentIndex, {
       ...current,
       memeAssetId: item.memeAssetId ?? null,
@@ -174,7 +184,7 @@ export function applyMemeSuggestions(
     analysis.topicMemeId = topicMemeAssets(assets)[0]?.id ?? null;
   }
   dedupeReactionAssets(analysis, assets, candidatesByIndex, commentsByIndex);
-  fillMissingMemeSlots(analysis, assets, commentsByIndex);
+  fillMissingMemeSlots(analysis, assets, commentsByIndex, decidedByAi);
   const memeById = new Map(
     assets
       .filter((asset) => asset.type === "meme")
@@ -238,19 +248,24 @@ function assignMeme(
   }
 }
 
+/**
+ * Keyword fallback for one comment. Returns null unless the best match
+ * clears MIN_CONFIDENT_SCORE: an empty slot beats a meme that does not fit.
+ */
 function pickMemeForComment(
   memes: Asset[],
   usedMemeIds: Set<string>,
   query: string
 ): Asset | null {
-  const images = memes.filter((asset) => asset.mediaKind === "image");
-  const videos = memes.filter((asset) => asset.mediaKind === "video");
-  return (
-    pickScoredAsset(images, usedMemeIds, query, false) ??
-    pickScoredAsset(videos, usedMemeIds, query, false)
-  );
+  return pickScoredAsset(memes, usedMemeIds, query, false, {
+    minScore: MIN_CONFIDENT_SCORE
+  });
 }
 
+/**
+ * SFX for an image meme: the meme spec's suggested SFX category first,
+ * then the best keyword match. Transition cuts are never paired.
+ */
 function pickSfxForMeme(
   meme: Asset | null,
   sfxPool: Asset[],
@@ -260,9 +275,18 @@ function pickSfxForMeme(
   if (!meme || meme.mediaKind === "video") {
     return null;
   }
+  const reactionPool = sfxPool.filter(
+    (asset) => !NON_REACTION_SFX_CATEGORIES.has(asset.category)
+  );
+  const pool = reactionPool.length > 0 ? reactionPool : sfxPool;
+  const suggested = toPromptAsset(meme).sfx;
+  const sameCategory = suggested
+    ? pool.filter((asset) => asset.category === suggested)
+    : [];
   return (
-    pickScoredAsset(sfxPool, usedSfxIds, query, false) ??
-    pickScoredAsset(sfxPool, usedSfxIds, query, true)
+    pickScoredAsset(sameCategory, usedSfxIds, query, false) ??
+    pickScoredAsset(pool, usedSfxIds, query, false) ??
+    pickScoredAsset(pool, usedSfxIds, query, true)
   );
 }
 
@@ -333,7 +357,8 @@ function shouldFillMemeDensity(analysis: ThreadAnalysis): boolean {
 function fillMissingMemeSlots(
   analysis: ThreadAnalysis,
   assets: Asset[],
-  commentsByIndex: Map<number, string>
+  commentsByIndex: Map<number, string>,
+  decidedByAi: Set<number> = new Set()
 ): void {
   const memes = reactionMemeAssets(assets);
   const sfxPool = reactionSfxAssets(assets);
@@ -357,29 +382,23 @@ function fillMissingMemeSlots(
     1,
     Math.round(analysis.reactions.length * CASUAL_MEME_DENSITY)
   );
+  // Only comments the AI skipped entirely. Ranked by how well their best
+  // meme fits, so confident matches fill first; weak ones stay empty.
   const missing = analysis.reactions
-    .filter((reaction) => !hasMemeOrVideo(reaction))
+    .filter(
+      (reaction) =>
+        !hasMemeOrVideo(reaction) && !decidedByAi.has(reaction.commentIndex)
+    )
     .map((reaction) => {
       const query = commentQuery(reaction, commentsByIndex);
-      const scored = [...memes]
-        .filter((asset) => !usedMemeIds.has(asset.id))
-        .sort((left, right) => {
-          const delta =
-            scoreAssetForText(right, query) - scoreAssetForText(left, query);
-          if (delta !== 0) {
-            return delta;
-          }
-          return left.id.localeCompare(right.id);
-        });
-      return { reaction, query, best: scored[0] ?? null };
+      const best = rankAssetsForText(
+        memes.filter((asset) => !usedMemeIds.has(asset.id)),
+        query
+      )[0];
+      return { reaction, query, score: best?.score ?? -1 };
     })
-    .sort((left, right) => {
-      const leftScore = left.best ? scoreAssetForText(left.best, left.query) : -1;
-      const rightScore = right.best
-        ? scoreAssetForText(right.best, right.query)
-        : -1;
-      return rightScore - leftScore;
-    });
+    .filter((item) => item.score >= MIN_CONFIDENT_SCORE)
+    .sort((left, right) => right.score - left.score);
 
   let filled = analysis.reactions.filter(hasMemeOrVideo).length;
   for (const item of missing) {

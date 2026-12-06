@@ -73,6 +73,31 @@ export interface ImportAssetsPayload {
   mediaKind?: AssetMediaKind;
 }
 
+export interface ImportProjectAssetsPayload {
+  projectId: string;
+  /** Files on disk to copy. Omit to open a file dialog. */
+  paths?: string[];
+  /** Limits the file dialog to one media kind. */
+  mediaKind?: AssetMediaKind;
+}
+
+export interface ImportProjectAssetBytesPayload {
+  projectId: string;
+  name: string;
+  bytes: Uint8Array;
+}
+
+export interface DeleteProjectAssetPayload {
+  projectId: string;
+  assetId: string;
+  force?: boolean;
+}
+
+export interface DeleteProjectAssetResult {
+  deleted: boolean;
+  inUse: number;
+}
+
 export interface UpdateAssetPayload {
   id: string;
   update: AssetUpdate;
@@ -212,6 +237,10 @@ export interface DesktopApi {
   suggestMemes(
     projectId: string
   ): Promise<ProjectState>;
+  /** Stops a running suggestMemes; false when none was running. */
+  cancelSuggestMemes(
+    projectId: string
+  ): Promise<boolean>;
   clearCommentMemes(
     projectId: string
   ): Promise<ProjectState>;
@@ -299,6 +328,18 @@ export interface DesktopApi {
   deleteAsset(
     assetId: string
   ): Promise<DeleteAssetResult>;
+  listProjectAssets(projectId: string): Promise<Asset[]>;
+  importProjectAssets(
+    payload: ImportProjectAssetsPayload
+  ): Promise<Asset[]>;
+  importProjectAssetBytes(
+    payload: ImportProjectAssetBytesPayload
+  ): Promise<Asset>;
+  deleteProjectAsset(
+    payload: DeleteProjectAssetPayload
+  ): Promise<DeleteProjectAssetResult>;
+  /** Disk path of a dropped/pasted File, or "" when it has none. */
+  getPathForFile(file: File): string;
   getAssetPreview(
     assetId: string
   ): Promise<string>;

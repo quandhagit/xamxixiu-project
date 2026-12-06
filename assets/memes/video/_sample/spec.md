@@ -1,15 +1,17 @@
-# Sample video meme
+# Video meme mẫu
 
-## Asset
+## Thông tin
 
-- Best for: Placeholder reaction when no user video is imported yet.
-- Tone: casual
-- Intensity: 0.5
-- Works with comments that: Need a generic visual beat.
-- Do not use when: A more specific user-imported meme fits better.
-- Suggested SFX: none
-- Suggested animation: none
+- Chữ/thoại trong meme: không
+- Hình ảnh: Video giữ chỗ khi chưa nhập video meme nào.
+- Khoảnh khắc: vui
+- Dùng khi: Cần một nhịp hình chung chung.
+- Comment mẫu: "haha"
+- Không dùng khi: Đã có meme người dùng nhập khớp hơn.
+- Sắc thái: bình thường
+- Độ mạnh: 0.5
+- SFX gợi ý: không
 
-## Selection guidance
+## Ghi chú chọn
 
-Replace this sample by importing your own video memes in the Assets library.
+Thay video mẫu này bằng video meme của bạn trong thư viện Assets.

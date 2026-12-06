@@ -8,13 +8,16 @@ export function Dialog({
   onClose,
   children,
   className,
-  labelledBy
+  labelledBy,
+  dismissOnBackdrop = true
 }: {
   open: boolean;
   onClose: () => void;
   children: React.ReactNode;
   className?: string;
   labelledBy?: string;
+  /** false: a click outside the dialog does nothing (Esc still closes). */
+  dismissOnBackdrop?: boolean;
 }): React.ReactElement | null {
   useEffect(() => {
     if (!open) {
@@ -38,7 +41,7 @@ export function Dialog({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-      onClick={onClose}
+      onClick={dismissOnBackdrop ? onClose : undefined}
     >
       <div
         role="dialog"

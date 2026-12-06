@@ -30,6 +30,7 @@ coverage/
 projects/
 assets/assets.json
 assets/catalog.json
+assets/catalog.backup-*.json
 
 # Local user media library. Keep one _sample file per runtime category,
 # plus the meme spec template and the video sample spec.

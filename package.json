@@ -1,6 +1,6 @@
 {
   "name": "xamxixiu-project",
-  "version": "1.6.1",
+  "version": "1.7.0",
   "description": "Tạo video ngắn từ bài đăng Threads",
   "author": "Xàm Xí Xíu",
   "main": "dist-electron/electron/main.js",
@@ -12,6 +12,7 @@
     "curate": "tsx src/curate.ts",
     "analyze": "tsx src/analyze.ts",
     "scan-assets": "tsx src/scan-assets.ts",
+    "vietnamize-specs": "tsx src/ai/vietnamize-asset-specs.ts",
     "match-reactions": "tsx src/match-reactions.ts",
     "generate-audio": "tsx src/tts/generate-audio.ts",
     "vbee-webhook": "tsx src/tts/webhook.ts",

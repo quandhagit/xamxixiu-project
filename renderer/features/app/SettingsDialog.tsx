@@ -470,7 +470,7 @@ export function SettingsDialog({
         aria-modal="true"
         aria-labelledby="settings-title"
         onSubmit={(event) => void onSubmit(event)}
-        className="flex max-h-[min(720px,90vh)] w-full max-w-4xl flex-col overflow-hidden rounded-lg border border-line bg-elevated"
+        className="flex h-[min(720px,90vh)] w-full max-w-4xl flex-col overflow-hidden rounded-lg border border-line bg-elevated"
       >
         <div className="flex items-start justify-between gap-4 border-b border-line px-4 py-3">
           <div>

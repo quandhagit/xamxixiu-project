@@ -1,6 +1,7 @@
 import {
   contextBridge,
-  ipcRenderer
+  ipcRenderer,
+  webUtils
 } from "electron";
 
 import type {
@@ -80,6 +81,12 @@ const api: DesktopApi = {
   suggestMemes: (projectId) =>
     ipcRenderer.invoke(
       "project:suggest-memes",
+      projectId
+    ),
+
+  cancelSuggestMemes: (projectId) =>
+    ipcRenderer.invoke(
+      "project:cancel-suggest-memes",
       projectId
     ),
 
@@ -258,6 +265,21 @@ const api: DesktopApi = {
     ipcRenderer.invoke("assets:update", payload),
   deleteAsset: (assetId) =>
     ipcRenderer.invoke("assets:delete", assetId),
+  listProjectAssets: (projectId) =>
+    ipcRenderer.invoke("project-assets:list", projectId),
+  importProjectAssets: (payload) =>
+    ipcRenderer.invoke("project-assets:import", payload),
+  importProjectAssetBytes: (payload) =>
+    ipcRenderer.invoke("project-assets:import-bytes", payload),
+  deleteProjectAsset: (payload) =>
+    ipcRenderer.invoke("project-assets:delete", payload),
+  getPathForFile: (file) => {
+    try {
+      return webUtils.getPathForFile(file);
+    } catch {
+      return "";
+    }
+  },
   getAssetPreview: (assetId) =>
     ipcRenderer.invoke("assets:preview", assetId),
   saveAssetAssignments: (
