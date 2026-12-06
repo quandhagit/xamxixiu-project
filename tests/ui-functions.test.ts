@@ -215,6 +215,19 @@ import {
 import { validateVietnameseSpec } from "../src/ai/vietnamize-asset-specs";
 import { formatCommentsForMemePrompt, memeSelectionRules } from "../src/ai/meme-prompt";
 import { AiCancelledError, cancellableDelay } from "../src/ai/cancel";
+import {
+  assignMemesGlobally,
+  buildBeatPlanPrompt,
+  buildMemeShortlist,
+  buildRankPrompt,
+  normalizeBeatPlan,
+  normalizeRankedPicks
+} from "../src/ai/meme-pipeline";
+import { attachMemeSuggestions, patchFromRankedPicks } from "../src/ai/suggest-memes";
+import { aiSuggestionsForTarget } from "../renderer/features/preview/asset-picker";
+import { buildDraftSpecPrompt, draftAssetSpec } from "../src/ai/draft-asset-spec";
+import { videoFrameTimes } from "../src/ai/asset-media-input";
+import { specDraftNote } from "../renderer/features/assets/spec-draft-note";
 import { generateJsonWithRetry } from "../src/ai/json";
 import {
   isBulkClearableOverlayClip,
@@ -5072,7 +5085,368 @@ describe("shared meme prompt", () => {
       { index: 0, comment: { text: "gốc" } as never },
       { index: 1, comment: { text: "trả lời", parentCommentIndex: 0 } as never }
     ]);
-    assert.equal(text, "Comment 0: gốc\nComment 1 (trả lời comment 0): trả lời");
+    assert.equal(text, "[c0] gốc\n[c1] (trả lời c0) trả lời");
+  });
+});
+
+describe("two-step AI meme picking", () => {
+  const memeSpec = (beats: string, examples: string) =>
+    `# x\n- Khoảnh khắc: ${beats}\n- Dùng khi: x\n- Comment mẫu: ${examples}\n- Không dùng khi: x`;
+  const liar = asset({
+    id: "video/xao", type: "meme", mediaKind: "video", category: "video",
+    spec: memeSpec("bóc phốt, nghi ngờ", '"xạo vừa thôi"; "bịa à"')
+  });
+  const stare = asset({
+    id: "angry/glare", type: "meme", mediaKind: "image", category: "angry",
+    spec: memeSpec("phán xét", '"nhìn gì"; "bạn nói gì vậy"')
+  });
+  const laugh = asset({
+    id: "laughing/haha", type: "meme", mediaKind: "image", category: "laughing",
+    spec: memeSpec("cười bò", '"cười xỉu"; "hài vl"')
+  });
+  const memes = [liar, stare, laugh];
+
+  it("keeps only real comments and maps moments to the beat list", () => {
+    const plan = normalizeBeatPlan(
+      {
+        musicType: "funny",
+        topicMemeId: "not-a-topic",
+        comments: [
+          { commentIndex: 0, beats: ["Cà Khịa", "khen"], meme: true, punch: "punch", point: "khen đểu" },
+          { commentIndex: 0, beats: ["sốc"], meme: true },
+          { commentIndex: 9, beats: ["sốc"], meme: true },
+          { commentIndex: 1, beats: "dỗi", meme: "false", punch: "boom" }
+        ]
+      },
+      [0, 1],
+      ["topic/a"]
+    );
+    assert.equal(plan.musicType, "funny");
+    assert.equal(plan.topicMemeId, null);
+    assert.deepEqual(plan.comments.map((item) => item.commentIndex), [0, 1]);
+    assert.deepEqual(plan.comments[0]?.beats, ["cà khịa", "khen"]);
+    assert.equal(plan.comments[1]?.meme, false);
+    assert.equal(plan.comments[1]?.punch, "none");
+  });
+
+  it("reads answers keyed by comment so numbering cannot shift", () => {
+    // The first comment is 1 (comment 0 was excluded). Answers come back
+    // keyed "c1", "c2"; the old array shape with commentIndex still works.
+    const keyed = normalizeBeatPlan(
+      { comments: { c1: { beats: ["sốc"], meme: true }, c2: { beats: ["dỗi"], meme: false } } },
+      [1, 2],
+      []
+    );
+    assert.deepEqual(keyed.comments.map((item) => [item.commentIndex, item.beats[0]]), [[1, "sốc"], [2, "dỗi"]]);
+    const ranked = normalizeRankedPicks(
+      { comments: [{ commentIndex: 2, picks: [{ id: "video/xao", score: 8 }] }] },
+      [1, 2],
+      memes
+    );
+    assert.equal(ranked[0]?.commentIndex, 2);
+    const prompt = buildBeatPlanPrompt({
+      post: "p",
+      comments: [
+        { index: 1, comment: { text: "a" } as never },
+        { index: 2, comment: { text: "b" } as never }
+      ],
+      topicMemes: []
+    });
+    assert.match(prompt, /\[c1\] a\n\[c2\] b/);
+    assert.match(prompt, /\(c1, c2\)/);
+    assert.doesNotMatch(prompt, /"commentIndex": 0/);
+  });
+
+  it("shortlists memes that share the comment's moment", () => {
+    const list = buildMemeShortlist(
+      memes,
+      { beats: ["nghi ngờ"], point: "nghi người kia bịa" },
+      "nghe sai sai",
+      2
+    );
+    assert.equal(list.length, 2);
+    assert.equal(list.includes(liar), true);
+  });
+
+  it("puts each comment's candidates and only shortlisted memes in step 2", () => {
+    const prompt = buildRankPrompt({
+      post: "post",
+      plans: [{ commentIndex: 3, beats: ["bóc phốt"], meme: true, punch: "punch", point: "bịa" }],
+      comments: new Map([[3, { text: "xạo vừa thôi", parentCommentIndex: 1 } as never]]),
+      shortlists: new Map([[3, [liar]]]),
+      videoCount: 1
+    });
+    assert.match(prompt, /\[c3\] \(trả lời c1\) xạo vừa thôi/);
+    assert.match(prompt, /"c3": \{ "picks"/);
+    assert.match(prompt, /candidates: video\/xao/);
+    assert.doesNotMatch(prompt, /laughing\/haha/);
+  });
+
+  it("drops unknown ids and repeats, clamps scores, keeps top 3", () => {
+    const ranked = normalizeRankedPicks(
+      {
+        comments: [{
+          commentIndex: 0,
+          picks: [
+            { id: "laughing/haha", score: 6, reason: "a" },
+            { id: "missing", score: 9 },
+            { id: "video/xao", score: 14, reason: "b" },
+            { id: "video/xao", score: 3 },
+            { id: "angry/glare", score: 7 }
+          ]
+        }]
+      },
+      [0],
+      memes
+    );
+    assert.deepEqual(
+      ranked[0]?.picks.map((pick) => [pick.assetId, pick.score]),
+      [["video/xao", 10], ["angry/glare", 7], ["laughing/haha", 6]]
+    );
+  });
+
+  it("shares memes out so the whole video scores best", () => {
+    // Greedy in order would give A the shared meme (9) and leave B with 5;
+    // the best total gives A its second choice (8) and B the shared one (9).
+    const assigned = assignMemesGlobally([
+      { commentIndex: 0, picks: [
+        { assetId: "shared", score: 9, reason: "" },
+        { assetId: "a-only", score: 8, reason: "" }
+      ] },
+      { commentIndex: 1, picks: [
+        { assetId: "shared", score: 9, reason: "" },
+        { assetId: "b-weak", score: 5, reason: "" }
+      ] },
+      { commentIndex: 2, picks: [{ assetId: "low", score: 4, reason: "" }] }
+    ]);
+    assert.equal(assigned.get(0), "a-only");
+    assert.equal(assigned.get(1), "shared");
+    assert.equal(assigned.has(2), false);
+  });
+
+  it("leaves a comment empty rather than reusing a meme", () => {
+    const assigned = assignMemesGlobally([
+      { commentIndex: 0, picks: [{ assetId: "only", score: 9, reason: "" }] },
+      { commentIndex: 1, picks: [{ assetId: "only", score: 7, reason: "" }] }
+    ]);
+    assert.equal(assigned.get(0), "only");
+    assert.equal(assigned.has(1), false);
+  });
+
+  it("applies assigned memes, pairs SFX, and keeps picks for the picker", () => {
+    const plan = normalizeBeatPlan(
+      {
+        musicType: "funny",
+        comments: [
+          { commentIndex: 0, beats: ["bóc phốt"], meme: true, punch: "punch" },
+          { commentIndex: 1, beats: ["phán xét"], meme: true, punch: "soft" },
+          { commentIndex: 2, beats: ["vui"], meme: false }
+        ]
+      },
+      [0, 1, 2],
+      []
+    );
+    const ranked = [
+      { commentIndex: 0, picks: [{ assetId: "video/xao", score: 9, reason: "bắt bài xạo" }] },
+      { commentIndex: 1, picks: [{ assetId: "angry/glare", score: 7, reason: "nhìn đểu" }] }
+    ];
+    const library = [
+      ...memes,
+      asset({ id: "sfx/ding", type: "sfx", mediaKind: "audio", category: "ding" }),
+      asset({ id: "sfx/cut", type: "sfx", mediaKind: "audio", category: "transition" })
+    ];
+    const next = attachMemeSuggestions(
+      applyMemeSuggestions(
+        analysis({
+          tone: "casual",
+          reactions: [0, 1, 2].map((commentIndex) => ({
+            commentIndex,
+            emotion: "neutral" as const,
+            memeCategory: null,
+            sfxCategory: null,
+            memeAssetId: null,
+            sfxAssetId: null,
+            animation: "none" as const,
+            duration: 1
+          }))
+        }),
+        patchFromRankedPicks(plan, ranked, memes),
+        library,
+        [0, 1, 2],
+        [
+          { commentIndex: 0, text: "xạo vừa thôi" },
+          { commentIndex: 1, text: "bạn nói gì vậy" },
+          { commentIndex: 2, text: "cười xỉu" }
+        ]
+      ),
+      plan,
+      ranked
+    );
+    assert.equal(next.reactions[0]?.memeAssetId, "video/xao");
+    assert.equal(next.reactions[0]?.sfxAssetId, null);
+    assert.equal(next.reactions[1]?.memeAssetId, "angry/glare");
+    assert.equal(next.reactions[1]?.sfxAssetId, "sfx/ding");
+    // The AI said no meme for comment 2: the keyword fill must not add one.
+    assert.equal(next.reactions[2]?.memeAssetId, null);
+    assert.deepEqual(next.reactions[0]?.memeBeats, ["bóc phốt"]);
+    assert.equal(next.reactions[0]?.memeSuggestions?.[0]?.reason, "bắt bài xạo");
+    assert.equal(next.musicType, "funny");
+  });
+
+  it("shows the AI's picks that fit the picker slot", () => {
+    const state = analysis({
+      reactions: [{
+        commentIndex: 4,
+        emotion: "neutral" as const,
+        memeCategory: null,
+        sfxCategory: null,
+        animation: "none" as const,
+        duration: 1,
+        memeBeats: ["phán xét"],
+        memeSuggestions: [
+          { assetId: "video/xao", score: 9, reason: "a" },
+          { assetId: "angry/glare", score: 7, reason: "b" }
+        ]
+      }]
+    });
+    const images = memes.filter((item) => item.mediaKind === "image");
+    const result = aiSuggestionsForTarget({ kind: "meme", commentIndex: 4 }, state, images);
+    assert.deepEqual(result.beats, ["phán xét"]);
+    assert.deepEqual(result.suggestions.map((item) => item.asset.id), ["angry/glare"]);
+    assert.deepEqual(
+      aiSuggestionsForTarget({ kind: "sfx", commentIndex: 4 }, state, images).suggestions,
+      []
+    );
+  });
+});
+
+describe("AI viết spec", () => {
+  const goodSpec = [
+    "# Mày xạo với tao đúng không",
+    "",
+    "## Thông tin",
+    "",
+    "- Chữ/thoại trong meme: \"Mày xạo với tao đúng không\"",
+    "- Hình ảnh: Ông chú nheo mắt chỉ tay.",
+    "- Khoảnh khắc: bóc phốt, nghi ngờ",
+    "- Dùng khi: Comment nghi người kia bịa chuyện.",
+    "- Comment mẫu: \"xạo vừa thôi\"; \"bịa à\"; \"nghe sai sai\"",
+    "- Không dùng khi: Chuyện buồn thật.",
+    "- Phân biệt với: không",
+    "- Sắc thái: nghi ngờ",
+    "- Độ mạnh: 0.75",
+    "- SFX gợi ý: không"
+  ].join("\n");
+  const video = asset({
+    id: "video/05-xao/05-xao", type: "meme", mediaKind: "video", category: "video",
+    file: "assets/memes/video/05-xao/05-mày-xạo-với-tao.mp4"
+  });
+  const sibling = asset({
+    id: "video/42-xao-cho", type: "meme", mediaKind: "video", category: "video",
+    spec: "# Xạo chó\n- Khoảnh khắc: bóc phốt"
+  });
+  const sfx = asset({ id: "boom/x", type: "sfx", mediaKind: "audio", category: "boom" });
+
+  /** A fake OpenAI-style client that streams one answer per call. */
+  function fakeChat(answers: Array<string | { status: number }>) {
+    const calls: unknown[] = [];
+    const client = {
+      chat: {
+        completions: {
+          create: async (body: { messages: Array<{ content: unknown }> }) => {
+            calls.push(body.messages[1]?.content);
+            const answer = answers.shift();
+            if (typeof answer !== "string") {
+              throw Object.assign(new Error("rejected"), { status: answer?.status ?? 500 });
+            }
+            return (async function* () {
+              yield { choices: [{ delta: { content: answer } }] };
+            })();
+          }
+        }
+      }
+    };
+    return { chat: { client: client as never, model: "fake", label: "Gemini" }, calls };
+  }
+
+  it("takes video frames early, middle and late", () => {
+    assert.deepEqual(videoFrameTimes(10), [1.5, 5, 8.5]);
+    assert.deepEqual(videoFrameTimes(0), [0]);
+  });
+
+  it("tells the model what it can see and lists look-alikes of the same type", () => {
+    const prompt = buildDraftSpecPrompt(video, [video, sibling, sfx], {
+      image: true, audio: true, imageNote: "3 frames"
+    });
+    assert.match(prompt, /You can see 3 frames/);
+    assert.match(prompt, /Write down any spoken Vietnamese line/);
+    assert.match(prompt, /video\/42-xao-cho — Xạo chó \[bóc phốt\]/);
+    assert.doesNotMatch(prompt, /boom\/x/);
+    assert.match(prompt, /"file":"05-mày-xạo-với-tao\.mp4"/);
+    const blind = buildDraftSpecPrompt(video, [video], { image: false, audio: false });
+    assert.match(blind, /You cannot see or hear the file/);
+  });
+
+  it("sends the image and audio to the vision model", async () => {
+    const fake = fakeChat([JSON.stringify({ spec: goodSpec })]);
+    const draft = await draftAssetSpec(video, [video, sibling], {
+      chat: fake.chat,
+      media: { image: "data:image/jpeg;base64,AAA", audio: "BBB", imageNote: "3 frames" }
+    });
+    assert.equal(draft.sawImage, true);
+    assert.equal(draft.heardAudio, true);
+    assert.deepEqual(draft.problems, []);
+    const parts = fake.calls[0] as Array<{ type: string }>;
+    assert.deepEqual(parts.map((part) => part.type), ["text", "image_url", "input_audio"]);
+  });
+
+  it("drops the audio when the endpoint rejects it", async () => {
+    const fake = fakeChat([{ status: 400 }, JSON.stringify({ spec: goodSpec })]);
+    const draft = await draftAssetSpec(video, [video], {
+      chat: fake.chat,
+      media: { image: "data:image/jpeg;base64,AAA", audio: "BBB" }
+    });
+    assert.equal(draft.sawImage, true);
+    assert.equal(draft.heardAudio, false);
+    assert.equal(fake.calls.length, 2);
+  });
+
+  it("reports what a draft is missing and does not retry other errors", async () => {
+    const fake = fakeChat([JSON.stringify({ spec: "# Tên\n- Dùng khi: x" })]);
+    const draft = await draftAssetSpec(video, [video], { chat: fake.chat, media: {} });
+    assert.ok(draft.problems.length > 0);
+    assert.equal(draft.sawImage, false);
+    const failing = fakeChat([{ status: 401 }]);
+    await assert.rejects(
+      draftAssetSpec(video, [video], { chat: failing.chat, media: { image: "data:x" } })
+    );
+    assert.equal(failing.calls.length, 1);
+  });
+
+  it("says plainly when the AI could not see the file", () => {
+    assert.match(
+      specDraftNote({ spec: "", problems: [], sawImage: false, heardAudio: false, model: "DeepSeek" }).summary,
+      /chưa xem hình.*Gemini API key/
+    );
+    assert.equal(
+      specDraftNote({ spec: "", problems: [], sawImage: true, heardAudio: true, model: "Gemini" }).summary,
+      "Gemini đã xem hình và nghe tiếng để viết spec."
+    );
+  });
+
+  it("puts the button in the library and does not save the draft by itself", () => {
+    const manager = readFileSync(
+      path.join(repoRoot, "renderer/features/assets/AssetLibraryManager.tsx"),
+      "utf8"
+    );
+    assert.match(manager, /AI viết spec/);
+    assert.match(manager, /draftAssetSpec\(asset\.id\)/);
+    assert.match(manager, /Hoàn tác về spec cũ/);
+    const draftFn = manager.slice(
+      manager.indexOf("async function draftSpec"),
+      manager.indexOf("function clearDraftNote")
+    );
+    assert.doesNotMatch(draftFn, /updateAsset/);
   });
 });
 
@@ -5098,7 +5472,8 @@ describe("cancel AI meme picking", () => {
   it("wires a cancel channel that aborts the running suggestion", () => {
     const ipc = readFileSync(path.join(repoRoot, "src/electron/ipc.ts"), "utf8");
     const handler = ipc.slice(ipc.indexOf('"project:suggest-memes"'));
-    assert.match(handler, /suggestMemes\(directory, existing, \{ signal \}\)/);
+    assert.match(handler, /suggestMemes\(directory, existing, \{\s+signal,/);
+    assert.match(handler, /"project:suggest-memes-progress"/);
     // The cancel check sits between the AI answer and saving the analysis.
     assert.ok(
       handler.indexOf("throwIfCancelled(signal)") <

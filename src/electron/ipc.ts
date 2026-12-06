@@ -61,6 +61,7 @@ import { suggestTopicTitles } from "../ai/suggest-topic-titles.js";
 import { assignVoices } from "../ai/assign-voices.js";
 import { suggestMemes } from "../ai/suggest-memes.js";
 import { throwIfCancelled } from "../ai/cancel.js";
+import { draftAssetSpec } from "../ai/draft-asset-spec.js";
 import { autoFormat } from "../timeline/auto-format.js";
 import {
   clearCommentAnalysisAssets,
@@ -552,7 +553,7 @@ export function registerIpc(
 
   ipcMain.handle(
     "project:suggest-memes",
-    async (_event, projectId: string) => {
+    async (event, projectId: string) => {
       memeSuggestionRuns.get(projectId)?.abort();
       const controller = new AbortController();
       memeSuggestionRuns.set(projectId, controller);
@@ -563,7 +564,17 @@ export function registerIpc(
         const project = await store.getProject(projectId);
         const existing =
           project?.analysis ?? (await store.ensureAnalysis(projectId));
-        analysis = await suggestMemes(directory, existing, { signal });
+        analysis = await suggestMemes(directory, existing, {
+          signal,
+          onStep: (step) => {
+            if (!event.sender.isDestroyed()) {
+              event.sender.send("project:suggest-memes-progress", {
+                projectId,
+                step
+              });
+            }
+          }
+        });
         // Cancelled while the answer was arriving: keep the project as is.
         throwIfCancelled(signal);
       } finally {
@@ -882,6 +893,20 @@ export function registerIpc(
         category: payload.category,
         files: result.filePaths
       });
+    }
+  );
+
+  ipcMain.handle(
+    "assets:draft-spec",
+    async (_event, assetId: string) => {
+      if (typeof assetId !== "string" || !assetId) {
+        throw new Error("Invalid asset id");
+      }
+      const asset = await library.get(assetId);
+      if (!asset) {
+        throw new Error(`Asset not found: ${assetId}`);
+      }
+      return draftAssetSpec(asset, await library.list());
     }
   );
 

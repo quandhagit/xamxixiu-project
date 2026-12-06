@@ -33,6 +33,43 @@ export function assetsForTarget(
   });
 }
 
+export interface PickerAiSuggestion {
+  asset: Asset;
+  score: number;
+  reason: string;
+}
+
+/**
+ * The AI's ranked memes for the comment this meme/video slot belongs to,
+ * limited to assets this picker can place (image slot → images, video
+ * slot → videos).
+ */
+export function aiSuggestionsForTarget(
+  target: TimelineAssetTarget | undefined,
+  analysis: ProjectState["analysis"],
+  pickerAssets: Asset[]
+): { beats: string[]; suggestions: PickerAiSuggestion[] } {
+  if (
+    !target ||
+    (target.kind !== "meme" && target.kind !== "video") ||
+    !("commentIndex" in target)
+  ) {
+    return { beats: [], suggestions: [] };
+  }
+  const reaction = analysis?.reactions?.find(
+    (item) => item.commentIndex === target.commentIndex
+  );
+  const byId = new Map(pickerAssets.map((asset) => [asset.id, asset]));
+  const suggestions: PickerAiSuggestion[] = [];
+  for (const item of reaction?.memeSuggestions ?? []) {
+    const asset = byId.get(item.assetId);
+    if (asset) {
+      suggestions.push({ asset, score: item.score, reason: item.reason });
+    }
+  }
+  return { beats: reaction?.memeBeats ?? [], suggestions };
+}
+
 export function pickerTitle(target: TimelineAssetTarget): string {
   if (target.kind === "topic-title") {
     return "Topic title";

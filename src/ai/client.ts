@@ -58,6 +58,24 @@ function getGeminiModel(): string {
   return process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
 }
 
+export interface ChatTarget {
+  client: OpenAI;
+  model: string;
+  label: string;
+}
+
+/**
+ * A model that can look at pictures (and listen to audio): Gemini, whenever
+ * its key is set, even if DeepSeek is the main provider. DeepSeek cannot
+ * read images. Undefined when no Gemini key is configured.
+ */
+export function getVisionChat(): ChatTarget | undefined {
+  if (!process.env.GEMINI_API_KEY?.trim()) {
+    return undefined;
+  }
+  return { client: getGemini(), model: getGeminiModel(), label: "Gemini" };
+}
+
 export function getChatClient(): OpenAI {
   return getAiProvider() === "gemini" ? getGemini() : getDeepseek();
 }

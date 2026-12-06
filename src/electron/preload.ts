@@ -17,6 +17,7 @@ import type {
   UpdateVoicePayload,
   AppSettings,
   ExportProgress,
+  SuggestMemesProgress,
   UpdaterStatus
 } from "./ipc-types.js";
 
@@ -83,6 +84,22 @@ const api: DesktopApi = {
       "project:suggest-memes",
       projectId
     ),
+
+  onSuggestMemesProgress: (callback) => {
+    const listener = (
+      _event: unknown,
+      progress: SuggestMemesProgress
+    ): void => {
+      callback(progress);
+    };
+    ipcRenderer.on("project:suggest-memes-progress", listener);
+    return () => {
+      ipcRenderer.removeListener(
+        "project:suggest-memes-progress",
+        listener
+      );
+    };
+  },
 
   cancelSuggestMemes: (projectId) =>
     ipcRenderer.invoke(
@@ -263,6 +280,8 @@ const api: DesktopApi = {
     payload: UpdateAssetPayload
   ) =>
     ipcRenderer.invoke("assets:update", payload),
+  draftAssetSpec: (assetId) =>
+    ipcRenderer.invoke("assets:draft-spec", assetId),
   deleteAsset: (assetId) =>
     ipcRenderer.invoke("assets:delete", assetId),
   listProjectAssets: (projectId) =>

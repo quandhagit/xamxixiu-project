@@ -25,10 +25,16 @@ import { generateJsonWithRetry, parseModelJson } from "./json.js";
 import { throwIfCancelled } from "./cancel.js";
 import { applyMiddleCommentTransitionSfx, hasMemeOrVideo } from "./meme-rules.js";
 import {
-  formatCommentsForMemePrompt,
-  memeCatalogSection,
-  memeSelectionRules
-} from "./meme-prompt.js";
+  assignMemesGlobally,
+  type BeatPlan,
+  buildBeatPlanPrompt,
+  buildMemeShortlist,
+  buildRankPrompt,
+  MIN_AI_MEME_SCORE,
+  normalizeBeatPlan,
+  normalizeRankedPicks,
+  type RankedComment
+} from "./meme-pipeline.js";
 import {
   assignReactionCombos,
   comboFromEmotion,
@@ -56,85 +62,158 @@ export interface MemeSuggestionComment {
   text: string;
 }
 
+export type MemeSuggestionStep = "plan" | "rank";
+
 export async function suggestMemes(
   projectDir: string,
   existing: ThreadAnalysis,
-  options?: { signal?: AbortSignal }
+  options?: {
+    signal?: AbortSignal;
+    /** Called as each AI step starts, for the progress dialog. */
+    onStep?: (step: MemeSuggestionStep) => void;
+  }
 ): Promise<ThreadAnalysis> {
   const signal = options?.signal;
   const assets = await scanAssets();
   const thread = await readThread(projectDir);
   const selectableMemes = reactionMemeAssets(assets);
-  const selectableSfx = reactionSfxAssets(assets);
   const topicMemes = topicMemeAssets(assets);
   const includedComments = thread.comments
     .map((comment, index) => ({ comment, index }))
     .filter(({ comment }) => !comment.excluded);
-  const videoCount = selectableMemes.filter(
-    (asset) => asset.mediaKind === "video"
-  ).length;
-  const imageCount = selectableMemes.filter(
-    (asset) => asset.mediaKind === "image"
-  ).length;
-  const prompt = `
-You are a short-form video editor picking meme/SFX/music/combo for a Threads video.
-Tone: ${existing.tone}. Topic type: ${existing.topicType}.
-Ignore stored emotion if it is "neutral" — infer the punch from the comment text.
+  const includedIndexes = includedComments.map(({ index }) => index);
+  const commentsByIndex = new Map(
+    includedComments.map(({ comment, index }) => [index, comment])
+  );
 
-${memeSelectionRules({ videoCount, imageCount })}
-
-OTHER RULES:
-- Never reuse the same memeAssetId or sfxAssetId across comments.
-- Image memes MUST have an sfxAssetId from AVAILABLE SFX ASSETS (prefer the
-  asset's "sfx" category when given). Video memes must have sfxAssetId null.
-- Middle comments with no meme need sfxCategory "transition".
-- comboId must be one of: punch, cringe, shock, soft, none. Video memes use none.
-- Pick topicMemeId from AVAILABLE TOPIC MEMES when that list is not empty.
-- candidates: up to 3 other unused meme ids that also fit this comment,
-  best first. Empty when nothing else fits.
-- Do not change voiceId values.
-
-${memeCatalogSection({
-    memes: selectableMemes,
-    sfx: selectableSfx,
-    topicMemes
-  })}
-
-Post: ${thread.text}
-
-Comments:
-${formatCommentsForMemePrompt(includedComments)}
-
-Return JSON:
-{
-  "topicMemeId": "id or null",
-  "musicType": "funny | dramatic | chill | sad | neutral",
-  "reactions": [{
-    "commentIndex": 0,
-    "memeAssetId": "id or null",
-    "memeCategory": "category of the chosen meme or null",
-    "sfxAssetId": "id or null",
-    "sfxCategory": "category of the chosen sfx, transition, or null",
-    "comboId": "punch | cringe | shock | soft | none",
-    "candidates": ["unused-meme-id", "unused-meme-id", "unused-meme-id"]
-  }]
-}
-`;
-
-  const parsed = parseModelJson<SuggestedMemePatch>(
-    await generateJsonWithRetry(prompt, undefined, { signal })
+  // Step 1: moments, which comments get a meme, punch, music, topic meme.
+  options?.onStep?.("plan");
+  const plan = normalizeBeatPlan(
+    parseModelJson<unknown>(
+      await generateJsonWithRetry(
+        buildBeatPlanPrompt({
+          tone: existing.tone,
+          topicType: existing.topicType,
+          post: thread.text,
+          comments: includedComments,
+          topicMemes
+        }),
+        undefined,
+        { signal }
+      )
+    ),
+    includedIndexes,
+    topicMemes.map((asset) => asset.id)
   );
   throwIfCancelled(signal);
-  return applyMemeSuggestions(
+
+  // Step 2: score shortlisted memes for the comments that want one.
+  const memePlans = plan.comments.filter((item) => item.meme);
+  let ranked: RankedComment[] = [];
+  if (memePlans.length > 0 && selectableMemes.length > 0) {
+    options?.onStep?.("rank");
+    const shortlists = new Map(
+      memePlans.map((item) => [
+        item.commentIndex,
+        buildMemeShortlist(
+          selectableMemes,
+          item,
+          commentsByIndex.get(item.commentIndex)?.text ?? ""
+        )
+      ])
+    );
+    ranked = normalizeRankedPicks(
+      parseModelJson<unknown>(
+        await generateJsonWithRetry(
+          buildRankPrompt({
+            post: thread.text,
+            plans: memePlans,
+            comments: commentsByIndex,
+            shortlists,
+            videoCount: selectableMemes.filter(
+              (asset) => asset.mediaKind === "video"
+            ).length
+          }),
+          undefined,
+          { signal }
+        )
+      ),
+      memePlans.map((item) => item.commentIndex),
+      selectableMemes
+    );
+    throwIfCancelled(signal);
+  }
+
+  // Step 3: one meme per comment, best total for the whole video.
+  const patch = patchFromRankedPicks(plan, ranked, selectableMemes);
+  const analysis = applyMemeSuggestions(
     existing,
-    parsed,
+    patch,
     assets,
-    includedComments.map(({ index }) => index),
+    includedIndexes,
     includedComments.map(({ comment, index }) => ({
       commentIndex: index,
       text: comment.text
     }))
   );
+  return attachMemeSuggestions(analysis, plan, ranked);
+}
+
+/**
+ * Turns the plan and the AI's ranked picks into the patch the rest of the
+ * pipeline applies (SFX pairing, combos, transitions). Every planned
+ * comment is listed, so a comment left without a meme stays that way.
+ */
+export function patchFromRankedPicks(
+  plan: BeatPlan,
+  ranked: RankedComment[],
+  memes: Asset[]
+): SuggestedMemePatch {
+  const assigned = assignMemesGlobally(ranked);
+  const memeById = new Map(memes.map((asset) => [asset.id, asset]));
+  const picksByIndex = new Map(ranked.map((row) => [row.commentIndex, row.picks]));
+  return {
+    topicMemeId: plan.topicMemeId ?? undefined,
+    musicType: plan.musicType,
+    reactions: plan.comments.map((item) => {
+      const memeAssetId = assigned.get(item.commentIndex) ?? null;
+      return {
+        commentIndex: item.commentIndex,
+        memeAssetId,
+        memeCategory: memeAssetId ? memeById.get(memeAssetId)?.category ?? null : null,
+        sfxAssetId: null,
+        sfxCategory: null,
+        comboId: memeAssetId ? item.punch : "none",
+        candidates: (picksByIndex.get(item.commentIndex) ?? [])
+          .filter((pick) => pick.assetId !== memeAssetId && pick.score >= MIN_AI_MEME_SCORE)
+          .map((pick) => pick.assetId)
+      };
+    })
+  };
+}
+
+/** Stores the AI's moments and top picks on each reaction for the picker. */
+export function attachMemeSuggestions(
+  analysis: ThreadAnalysis,
+  plan: BeatPlan,
+  ranked: RankedComment[]
+): ThreadAnalysis {
+  const beatsByIndex = new Map(plan.comments.map((item) => [item.commentIndex, item.beats]));
+  const picksByIndex = new Map(ranked.map((row) => [row.commentIndex, row.picks]));
+  return {
+    ...analysis,
+    reactions: analysis.reactions.map((reaction) => {
+      if (!beatsByIndex.has(reaction.commentIndex)) {
+        return reaction;
+      }
+      const picks = picksByIndex.get(reaction.commentIndex) ?? [];
+      return {
+        ...reaction,
+        memeBeats: beatsByIndex.get(reaction.commentIndex),
+        memeSuggestions: picks
+      };
+    })
+  };
 }
 
 export function applyMemeSuggestions(

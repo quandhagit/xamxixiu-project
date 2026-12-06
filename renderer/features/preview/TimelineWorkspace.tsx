@@ -106,6 +106,7 @@ import { ProjectAssetsPanel } from "../assets/ProjectAssetsPanel";
 import { useProjectAssets } from "../assets/project-asset-import";
 import { assetMediaSrc } from "./asset-media";
 import {
+  aiSuggestionsForTarget,
   assetsForTarget,
   customTrackForAsset,
   pickerTitle,
@@ -204,6 +205,7 @@ export function TimelineWorkspace({
   const [editingTitle, setEditingTitle] = useState<string>();
   const [replacing, setReplacing] = useState(false);
   const [suggestingMemes, setSuggestingMemes] = useState(false);
+  const [memeStep, setMemeStep] = useState<"plan" | "rank">();
   /** Bumped on cancel so a late answer from a cancelled run is ignored. */
   const memeSuggestRunRef = useRef(0);
   const [exporting, setExporting] = useState(false);
@@ -378,6 +380,15 @@ export function TimelineWorkspace({
   const pickerAssets = useMemo(
     () => (pickerTarget ? assetsForTarget(library, pickerTarget) : []),
     [library, pickerTarget]
+  );
+  const pickerAi = useMemo(
+    () =>
+      aiSuggestionsForTarget(
+        customPick ? undefined : pickerTarget,
+        analysis,
+        pickerAssets
+      ),
+    [customPick, pickerTarget, analysis, pickerAssets]
   );
   const pickerProjectAssets = useMemo(
     () =>
@@ -807,10 +818,25 @@ export function TimelineWorkspace({
     }
   }
 
+  useEffect(() => {
+    if (
+      !suggestingMemes ||
+      typeof window.xamxixiu.onSuggestMemesProgress !== "function"
+    ) {
+      return;
+    }
+    return window.xamxixiu.onSuggestMemesProgress((progress) => {
+      if (progress.projectId === projectId) {
+        setMemeStep(progress.step);
+      }
+    });
+  }, [suggestingMemes, projectId]);
+
   async function suggestTimelineMemes(): Promise<void> {
     const run = memeSuggestRunRef.current + 1;
     memeSuggestRunRef.current = run;
     setReplacing(true);
+    setMemeStep(undefined);
     setSuggestingMemes(true);
     setError(undefined);
     try {
@@ -1413,6 +1439,7 @@ export function TimelineWorkspace({
       <AiMemeProgressDialog
         open={suggestingMemes}
         commentCount={analysis?.reactions?.length}
+        step={memeStep}
         onCancel={() => void cancelTimelineMemes()}
       />
 
@@ -1478,6 +1505,8 @@ export function TimelineWorkspace({
         open={Boolean(pickerTarget)}
         title={pickerTarget ? pickerTitle(pickerTarget) : ""}
         assets={pickerAssets}
+        aiBeats={pickerAi.beats}
+        aiSuggestions={pickerAi.suggestions}
         projectAssets={pickerShowsProject ? pickerProjectAssets : undefined}
         onChooseProjectFiles={() => {
           const kind =

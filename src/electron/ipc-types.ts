@@ -42,6 +42,8 @@ import type {
 } from "../timeline/replace-asset.js";
 
 export type { TimelineAssetTarget };
+import type { AssetSpecDraft } from "../ai/draft-asset-spec.js";
+export type { AssetSpecDraft };
 
 export interface UpdateContentPayload {
   projectId: string;
@@ -181,6 +183,12 @@ export interface SaveSettingsResult {
   tunnelError?: string;
 }
 
+export interface SuggestMemesProgress {
+  projectId: string;
+  /** plan: reading the comments; rank: scoring memes. */
+  step: "plan" | "rank";
+}
+
 export interface ExportProgress {
   phase: "preparing" | "rendering" | "done";
   percent: number;
@@ -237,6 +245,10 @@ export interface DesktopApi {
   suggestMemes(
     projectId: string
   ): Promise<ProjectState>;
+  /** Which AI step of suggestMemes is running. */
+  onSuggestMemesProgress(
+    callback: (progress: SuggestMemesProgress) => void
+  ): () => void;
   /** Stops a running suggestMemes; false when none was running. */
   cancelSuggestMemes(
     projectId: string
@@ -325,6 +337,10 @@ export interface DesktopApi {
   updateAsset(
     payload: UpdateAssetPayload
   ): Promise<Asset>;
+  /** AI drafts a Vietnamese spec for a meme/SFX. Not saved. */
+  draftAssetSpec(
+    assetId: string
+  ): Promise<AssetSpecDraft>;
   deleteAsset(
     assetId: string
   ): Promise<DeleteAssetResult>;

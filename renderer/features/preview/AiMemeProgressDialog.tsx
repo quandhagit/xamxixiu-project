@@ -12,10 +12,13 @@ import { Dialog } from "../ui/Dialog";
 export function AiMemeProgressDialog({
   open,
   commentCount,
+  step,
   onCancel
 }: {
   open: boolean;
   commentCount?: number;
+  /** Current AI step, from the progress event; undefined before the first. */
+  step?: "plan" | "rank";
   onCancel: () => void;
 }): React.ReactElement | null {
   const [elapsed, setElapsed] = useState(0);
@@ -46,11 +49,15 @@ export function AiMemeProgressDialog({
           <h3 id="ai-meme-progress-title" className="text-sm font-medium text-ink">
             AI đang chọn meme…
           </h3>
+          <p className="mt-1 text-[12px] leading-5 text-ink-2">
+            {step === "rank"
+              ? "Bước 2/2: Chấm điểm meme hợp nhất cho từng comment"
+              : commentCount
+                ? `Bước 1/2: Đọc ngữ cảnh ${commentCount} comment`
+                : "Bước 1/2: Đọc ngữ cảnh từng comment"}
+          </p>
           <p className="mt-1 text-[12px] leading-5 text-ink-3">
-            {commentCount
-              ? `Đang đọc ${commentCount} comment và chọn meme hợp ngữ cảnh.`
-              : "Đang đọc comment và chọn meme hợp ngữ cảnh."}{" "}
-            Thường mất 20–60 giây.
+            Thường mất 30–90 giây.
           </p>
           <p className="mt-2 text-[12px] tabular-nums text-ink-2">
             Đã chờ {elapsed} giây

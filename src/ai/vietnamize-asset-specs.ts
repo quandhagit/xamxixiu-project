@@ -23,8 +23,14 @@ import {
   MEME_BEATS,
   parseAssetSpec
 } from "../assets/asset-spec.js";
-import { getChatClient, getChatModel } from "./client.js";
-import { parseModelJson } from "./json.js";
+import { generateJsonWithRetry, parseModelJson } from "./json.js";
+import {
+  MEME_TEMPLATE,
+  SFX_TEMPLATE,
+  validateVietnameseSpec
+} from "./spec-template.js";
+
+export { validateVietnameseSpec };
 
 export interface VietnamizeOptions {
   root?: string;
@@ -44,42 +50,6 @@ export interface VietnamizeSummary {
   /** Dry run only: the specs that would be written. */
   preview: Array<{ id: string; spec: string }>;
 }
-
-const MEME_TEMPLATE = `# <Tên meme bằng tiếng Việt>
-
-## Thông tin
-
-- Chữ/thoại trong meme: "<câu chữ/thoại có trong meme>" hoặc không
-- Hình ảnh: <meme cho thấy gì>
-- Khoảnh khắc: <1–3 khoảnh khắc, cách nhau dấu phẩy>
-- Dùng khi: <tình huống comment hợp>
-- Comment mẫu: "<comment 1>"; "<comment 2>"; "<comment 3>"; "<comment 4>"
-- Không dùng khi: <khi nào không dùng>
-- Phân biệt với: <id meme na ná> (<khác thế nào>) hoặc không
-- Sắc thái: <vd: nghi ngờ / đối chất>
-- Độ mạnh: <số 0–1>
-- SFX gợi ý: <nhóm SFX> hoặc không
-
-## Ghi chú chọn
-
-<1–2 câu: meme này đập vào câu nào thì buồn cười nhất>`;
-
-const SFX_TEMPLATE = `# <Tên âm thanh bằng tiếng Việt>
-
-## Thông tin
-
-- Âm thanh: <nghe như thế nào>
-- Khoảnh khắc: <1–3 khoảnh khắc>
-- Dùng khi: <nhịp dựng / comment hợp>
-- Comment mẫu: "<comment 1>"; "<comment 2>"; "<comment 3>"
-- Không dùng khi: <khi nào không dùng>
-- Phân biệt với: <id SFX na ná> (<khác thế nào>) hoặc không
-- Sắc thái: <...>
-- Độ mạnh: <số 0–1>
-
-## Ghi chú chọn
-
-<1–2 câu>`;
 
 export function buildVietnameseSpecPrompt(
   batch: Asset[],
@@ -143,66 +113,6 @@ ${items}
 Return JSON only:
 { "specs": [ { "id": "exact id", "spec": "full markdown spec" } ] }
 `.trim();
-}
-
-/** Why a rewritten spec cannot be saved; empty when it is fine. */
-export function validateVietnameseSpec(
-  asset: Pick<Asset, "type">,
-  spec: string
-): string[] {
-  const problems: string[] = [];
-  const fields = parseAssetSpec(spec);
-  if (!isVietnameseSpec(spec)) problems.push("không theo template tiếng Việt");
-  if (!fields.title) problems.push("thiếu tên (# ...)");
-  if (!fields.when) problems.push("thiếu 'Dùng khi'");
-  if (!fields.avoid) problems.push("thiếu 'Không dùng khi'");
-  if (fields.beats.length === 0) problems.push("thiếu 'Khoảnh khắc'");
-  const minExamples = asset.type === "meme" ? 3 : 2;
-  if (fields.examples.length < minExamples) {
-    problems.push(`cần ít nhất ${minExamples} comment mẫu`);
-  }
-  return problems;
-}
-
-/**
- * Streams the answer: a batch of specs takes long enough that a proxy in
- * front of the AI (Cloudflare 524) drops a request that sends nothing back
- * until the end.
- */
-async function streamJson(prompt: string): Promise<string> {
-  let lastError: unknown;
-  for (let attempt = 1; attempt <= 3; attempt += 1) {
-    try {
-      const stream = await getChatClient().chat.completions.create({
-        model: getChatModel(),
-        stream: true,
-        messages: [
-          { role: "system", content: "Return only valid JSON." },
-          { role: "user", content: prompt }
-        ]
-      });
-      let text = "";
-      for await (const chunk of stream) {
-        text += chunk.choices[0]?.delta?.content ?? "";
-      }
-      text = text
-        .trim()
-        .replace(/^```json\s*/i, "")
-        .replace(/^```\s*/i, "")
-        .replace(/\s*```$/i, "")
-        .trim();
-      if (!text) {
-        throw new Error("AI trả về rỗng.");
-      }
-      return text;
-    } catch (error) {
-      lastError = error;
-      if (attempt < 3) {
-        await new Promise((resolve) => setTimeout(resolve, attempt * 3000));
-      }
-    }
-  }
-  throw lastError;
 }
 
 function timestamp(): string {
@@ -280,7 +190,7 @@ export async function vietnamizeAssetSpecs(
     let specs: Array<{ id?: string; spec?: string }> = [];
     try {
       const parsed = parseModelJson<{ specs?: typeof specs }>(
-        await streamJson(buildVietnameseSpecPrompt(batch, knownAssets))
+        await generateJsonWithRetry(buildVietnameseSpecPrompt(batch, knownAssets))
       );
       specs = parsed.specs ?? [];
     } catch (error) {

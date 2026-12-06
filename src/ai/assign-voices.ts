@@ -33,8 +33,10 @@ Return JSON:
   "tone": "serious | sarcastic | casual | dramatic | humorous",
   "topicType": "social | relationship | work | technology | news | entertainment | other",
   "intensity": 0.0,
-  "reactions": [{ "commentIndex": 0, "voiceId": "id", "emotion": "neutral" }]
+  "reactions": [{ "commentIndex": ${included[0]?.index ?? 0}, "voiceId": "id", "emotion": "neutral" }]
 }
+
+commentIndex is the exact number after "Comment" below (one entry per comment).
 
 VOICE POOL:
 ${JSON.stringify(VOICE_OPTIONS, null, 2)}

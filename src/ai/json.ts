@@ -1,25 +1,46 @@
-import { getAiLabel, getChatClient, getChatModel } from "./client.js";
+import type OpenAI from "openai";
+import {
+  type ChatTarget,
+  getAiLabel,
+  getChatClient,
+  getChatModel
+} from "./client.js";
 import {
   AiCancelledError,
   cancellableDelay,
   throwIfCancelled
 } from "./cancel.js";
 
+/** Busy, rate-limited, or a gateway/proxy timeout: worth another try. */
+const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504, 524]);
+
 export async function generateJsonWithRetry(
-  prompt: string,
+  /** Text, or text plus images/audio for a model that accepts them. */
+  prompt: string | OpenAI.Chat.ChatCompletionContentPart[],
   system = "Return only valid JSON.",
-  options?: { signal?: AbortSignal }
+  options?: {
+    signal?: AbortSignal;
+    /** Another model than the configured one, e.g. getVisionChat(). */
+    chat?: ChatTarget;
+  }
 ): Promise<string> {
   const signal = options?.signal;
   const maxAttempts = 3;
-  const label = getAiLabel();
+  const label = options?.chat?.label ?? getAiLabel();
+  // Cancelled before starting: stop before even building a client.
+  throwIfCancelled(signal);
+  const client = options?.chat?.client ?? getChatClient();
+  const model = options?.chat?.model ?? getChatModel();
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     throwIfCancelled(signal);
     try {
-      const response = await getChatClient().chat.completions.create(
+      // Streamed: a long answer otherwise sends nothing until the end, and a
+      // proxy in front of the AI drops the request (Cloudflare 524).
+      const stream = await client.chat.completions.create(
         {
-          model: getChatModel(),
+          model,
+          stream: true,
           messages: [
             { role: "system", content: system },
             { role: "user", content: prompt }
@@ -27,7 +48,11 @@ export async function generateJsonWithRetry(
         },
         signal ? { signal } : undefined
       );
-      const text = response.choices[0]?.message.content?.trim();
+      let text = "";
+      for await (const chunk of stream) {
+        text += chunk.choices[0]?.delta?.content ?? "";
+      }
+      text = text.trim();
       if (!text) {
         throw new Error(`${label} returned an empty response.`);
       }
@@ -47,7 +72,7 @@ export async function generateJsonWithRetry(
           ? error.status
           : undefined;
       const retryable =
-        status === 503 || status === 429 || status === 500;
+        status !== undefined && RETRYABLE_STATUSES.has(status);
       if (!retryable || attempt === maxAttempts) {
         throw error;
       }

@@ -138,6 +138,20 @@ export interface ReactionEvent {
   comboId?: string;
 
   comboLocked?: boolean;
+
+  /** Comedic moments the AI read in this comment ("cà khịa", "quê độ"…). */
+  memeBeats?: string[];
+
+  /** The AI's top memes for this comment, best first, with its reasons. */
+  memeSuggestions?: MemeSuggestion[];
+}
+
+export interface MemeSuggestion {
+  assetId: string;
+  /** 0–10: how well the meme fits this comment. */
+  score: number;
+  /** One short Vietnamese sentence: why it fits. */
+  reason: string;
 }
 
 export type TopicTitleVoiceMode = "auto" | "on" | "off";

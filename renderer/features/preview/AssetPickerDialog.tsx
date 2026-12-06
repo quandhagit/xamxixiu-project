@@ -10,7 +10,8 @@ import { cn } from "../ui/cn";
 import { assetFileName } from "./asset-media";
 import {
   assetsForTarget,
-  pickerTitle
+  pickerTitle,
+  type PickerAiSuggestion
 } from "./asset-picker";
 import { PickerAudio, PickerImage, PickerVideo } from "./AssetThumb";
 import { hasDraggedFiles } from "../assets/project-asset-import";
@@ -26,6 +27,10 @@ interface AssetPickerDialogProps {
   /** Assets saved in this project that fit the target. Omit to hide the tab. */
   projectAssets?: Asset[];
   selectedId?: string;
+  /** Comedic moments the AI read in this comment. */
+  aiBeats?: string[];
+  /** The AI's ranked memes for this comment, shown above the library. */
+  aiSuggestions?: PickerAiSuggestion[];
   onClose: () => void;
   onSelect: (asset: Asset) => void;
   onRemove?: () => void;
@@ -51,6 +56,8 @@ export function AssetPickerDialog({
   assets,
   projectAssets,
   selectedId,
+  aiBeats = [],
+  aiSuggestions = [],
   onClose,
   onSelect,
   onRemove,
@@ -116,6 +123,68 @@ export function AssetPickerDialog({
   }
 
   const projectTab = showProjectTab && source === "project";
+  const showAi =
+    !projectTab && !normalizedQuery && aiSuggestions.length > 0;
+
+  function renderCard(asset: Asset, ai?: PickerAiSuggestion): React.ReactElement {
+    // A suggested asset is also in the full list: separate play state so
+    // only the card that was clicked plays.
+    const playKey = ai ? `ai:${asset.id}` : asset.id;
+    const playing = playingId === playKey;
+    return (
+      <div
+        key={playKey}
+        className={cn(
+          "rounded-lg border p-2.5",
+          selectedId === asset.id
+            ? "border-accent bg-accent/10"
+            : "border-line bg-panel"
+        )}
+      >
+        {asset.mediaKind === "video" ? (
+          <PickerVideo
+            asset={asset}
+            playing={playing}
+            onTogglePlay={() => togglePlay(playKey)}
+          />
+        ) : asset.mediaKind === "audio" ? (
+          <PickerAudio
+            asset={asset}
+            playing={playing}
+            onTogglePlay={() => togglePlay(playKey)}
+          />
+        ) : (
+          <PickerImage asset={asset} />
+        )}
+        <div className="mt-2 flex items-center gap-1.5">
+          <p className="min-w-0 flex-1 truncate text-[12px] text-ink">
+            {projectTab
+              ? assetFileName(asset.file)
+              : `${asset.category} · ${assetFileName(asset.file)}`}
+          </p>
+          {ai ? (
+            <span
+              className="shrink-0 rounded bg-accent/15 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-accent"
+              title="Điểm AI chấm cho comment này (0–10)"
+            >
+              {ai.score}/10
+            </span>
+          ) : null}
+        </div>
+        {ai?.reason ? (
+          <p className="mt-1 text-[11px] leading-4 text-ink-2">{ai.reason}</p>
+        ) : null}
+        <Button
+          variant="primary"
+          size="sm"
+          className="mt-2 w-full"
+          onClick={() => onSelect(asset)}
+        >
+          Chọn
+        </Button>
+      </div>
+    );
+  }
 
   return (
     <Dialog
@@ -216,51 +285,34 @@ export function AssetPickerDialog({
               Không thấy asset khớp “{query.trim()}”.
             </p>
           ) : (
-            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-              {visibleAssets.map((asset) => {
-                const playing = playingId === asset.id;
-                return (
-                  <div
-                    key={asset.id}
-                    className={cn(
-                      "rounded-lg border p-2.5",
-                      selectedId === asset.id
-                        ? "border-accent bg-accent/10"
-                        : "border-line bg-panel"
-                    )}
-                  >
-                    {asset.mediaKind === "video" ? (
-                      <PickerVideo
-                        asset={asset}
-                        playing={playing}
-                        onTogglePlay={() => togglePlay(asset.id)}
-                      />
-                    ) : asset.mediaKind === "audio" ? (
-                      <PickerAudio
-                        asset={asset}
-                        playing={playing}
-                        onTogglePlay={() => togglePlay(asset.id)}
-                      />
-                    ) : (
-                      <PickerImage asset={asset} />
-                    )}
-                    <p className="mt-2 truncate text-[12px] text-ink">
-                      {projectTab
-                        ? assetFileName(asset.file)
-                        : `${asset.category} · ${assetFileName(asset.file)}`}
-                    </p>
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      className="mt-2 w-full"
-                      onClick={() => onSelect(asset)}
-                    >
-                      Chọn
-                    </Button>
+            <>
+              {showAi ? (
+                <section className="mb-4" aria-label="AI gợi ý">
+                  <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                    <h4 className="text-[12px] font-medium text-ink">
+                      AI gợi ý cho comment này
+                    </h4>
+                    {aiBeats.map((beat) => (
+                      <span
+                        key={beat}
+                        className="rounded-full border border-line px-2 py-0.5 text-[11px] text-ink-2"
+                      >
+                        {beat}
+                      </span>
+                    ))}
                   </div>
-                );
-              })}
-            </div>
+                  <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                    {aiSuggestions.map((item) => renderCard(item.asset, item))}
+                  </div>
+                  <h4 className="mt-4 text-[12px] font-medium text-ink">
+                    Tất cả
+                  </h4>
+                </section>
+              ) : null}
+              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                {visibleAssets.map((asset) => renderCard(asset))}
+              </div>
+            </>
           )}
         </div>
       </div>

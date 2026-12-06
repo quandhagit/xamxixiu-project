@@ -10,6 +10,7 @@ import type {
   AssetMediaKind,
   AssetType
 } from "../../../src/assets/library";
+import { type SpecDraftNote, specDraftNote } from "./spec-draft-note";
 import { AssetPreview } from "./AssetPreview";
 import { useErrorToast } from "../app/ErrorToast";
 import { Button } from "../ui/Button";
@@ -74,6 +75,10 @@ export function AssetLibraryManager({
   const [query, setQuery] = useState("");
   const [previews, setPreviews] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
+  /** Assets whose spec the AI is writing right now. */
+  const [drafting, setDrafting] = useState<Record<string, boolean>>({});
+  /** After a draft: what the AI used, problems, and the spec it replaced. */
+  const [draftNotes, setDraftNotes] = useState<Record<string, SpecDraftNote>>({});
   const setError = useErrorToast();
   const tab = TABS.find((item) => item.id === tabId) ?? TABS[0];
 
@@ -144,6 +149,45 @@ export function AssetLibraryManager({
     } catch (reason: unknown) {
       setError(reason instanceof Error ? reason.message : "Không thể cập nhật asset.");
     }
+  }
+
+  function setSpec(assetId: string, spec: string | undefined): void {
+    setAssets((current) => current.map((item) =>
+      item.id === assetId ? { ...item, spec } : item
+    ));
+  }
+
+  async function draftSpec(asset: Asset): Promise<void> {
+    setError(undefined);
+    if (typeof window.xamxixiu.draftAssetSpec !== "function") {
+      setError("Cần restart app để dùng AI viết spec.");
+      return;
+    }
+    setDrafting((current) => ({ ...current, [asset.id]: true }));
+    try {
+      const draft = await window.xamxixiu.draftAssetSpec(asset.id);
+      setSpec(asset.id, draft.spec);
+      setDraftNotes((current) => ({
+        ...current,
+        [asset.id]: { ...specDraftNote(draft), previous: asset.spec }
+      }));
+    } catch (reason: unknown) {
+      setError(reason instanceof Error ? reason.message : "AI không viết được spec.");
+    } finally {
+      setDrafting((current) => {
+        const next = { ...current };
+        delete next[asset.id];
+        return next;
+      });
+    }
+  }
+
+  function clearDraftNote(assetId: string): void {
+    setDraftNotes((current) => {
+      const next = { ...current };
+      delete next[assetId];
+      return next;
+    });
   }
 
   async function deleteAsset(asset: Asset): Promise<void> {
@@ -268,14 +312,64 @@ export function AssetLibraryManager({
                     <Textarea value={asset.spec ?? ""}
                       onChange={(event) => setAssets((current) => current.map((item) =>
                         item.id === asset.id ? { ...item, spec: event.target.value } : item
-                      ))} className="min-h-16" />
+                      ))} className="min-h-40 font-mono text-[12px] leading-5" />
                   </FieldLabel>
+                  {draftNotes[asset.id] ? (
+                    <div
+                      className={cn(
+                        "mt-1.5 rounded-md border px-2.5 py-2 text-[12px] leading-5",
+                        draftNotes[asset.id].problems.length > 0
+                          ? "border-danger/30 bg-danger/5 text-ink"
+                          : "border-line bg-elevated text-ink-2"
+                      )}
+                      role="status"
+                    >
+                      <p>{draftNotes[asset.id].summary}</p>
+                      {draftNotes[asset.id].problems.length > 0 ? (
+                        <p className="mt-1 text-danger">
+                          Còn thiếu: {draftNotes[asset.id].problems.join("; ")}.
+                        </p>
+                      ) : null}
+                      <p className="mt-1 text-ink-3">
+                        Chưa lưu: kiểm tra lại rồi bấm Save metadata.
+                      </p>
+                      <button
+                        type="button"
+                        className="mt-1 text-[12px] text-accent hover:underline"
+                        onClick={() => {
+                          setSpec(asset.id, draftNotes[asset.id].previous);
+                          clearDraftNote(asset.id);
+                        }}
+                      >
+                        Hoàn tác về spec cũ
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
               )}
               <div className="mt-2 flex gap-1.5">
-                <Button size="sm" onClick={() => void updateAsset(asset)}>
+                <Button size="sm" onClick={() => {
+                  clearDraftNote(asset.id);
+                  void updateAsset(asset);
+                }}>
                   Save metadata
                 </Button>
+                {asset.type === "meme" || asset.type === "sfx" ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={Boolean(drafting[asset.id])}
+                    onClick={() => void draftSpec(asset)}
+                    title="AI xem hình/nghe tiếng rồi viết spec tiếng Việt. Bạn duyệt trước khi lưu."
+                  >
+                    {drafting[asset.id] ? (
+                      <>
+                        <span className="mr-1.5 h-3 w-3 animate-spin rounded-full border-2 border-ink-3 border-t-accent" />
+                        Đang viết…
+                      </>
+                    ) : "AI viết spec"}
+                  </Button>
+                ) : null}
                 <Button variant="danger" size="sm" onClick={() => void deleteAsset(asset)}>
                   Delete
                 </Button>

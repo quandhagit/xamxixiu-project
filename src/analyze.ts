@@ -683,7 +683,7 @@ Return this exact JSON structure:
   "intensity": 0.0,
   "reactions": [
     {
-      "commentIndex": 0,
+      "commentIndex": ${includedComments[0]?.index ?? 0},
       "voiceId": "one id from AVAILABLE VOICES",
       "emotion": "laughing",
       "memeAssetId": "one id from AVAILABLE MEME ASSETS or null",
